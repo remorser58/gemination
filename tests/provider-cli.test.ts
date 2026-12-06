@@ -169,6 +169,78 @@ test("starts the browser gateway with its driver paths, account binding and scop
   }
 });
 
+test("an explicit Chromium selection starts the CDP gateway with the CLI-selected dedicated profile, not Aside or the stock release", () => {
+  const directory = cacheDamagedStockRelease();
+  const report = join(root, "cdp.json");
+  const profileDir = join(root, "dedicated");
+  makeMockCli(directory, browserFilename, `
+    require('node:fs').writeFileSync(${JSON.stringify(report)}, JSON.stringify(process.env));
+  `);
+  const result = run(["serve", "--port", "8194", "--browser", "brave", "--browser-bin", process.execPath, "--headed", "--browser-profile-dir", profileDir], providerKey, {
+    GEMINATION_BROWSER: "edge", GEMINATION_CHROME_BIN: join(root, "missing"), GEMINATION_BROWSER_HEADLESS: "1",
+    GEMINATION_GOOGLE_ACCOUNT: "Fixture@example.test", GEMINATION_PROVIDER_ADMIN_TOKEN: "unrelated-token",
+  });
+  expect(result.exitCode).toBe(0);
+  const env = JSON.parse(readFileSync(report, "utf8"));
+  expect(env).toMatchObject({ GEMINATION_BROWSER: "brave", GEMINATION_CHROME_BIN: process.execPath, GEMINATION_BROWSER_HEADLESS: "0", GEMINATION_GOOGLE_ACCOUNT: "fixture@example.test",
+    GEMINATION_BROWSER_PROFILE_DIR: profileDir, GEMINATION_DRIVER_PATH: join(repo, "src", "chromium-driver.ts") });
+  expect(env).not.toHaveProperty("GEMINATION_ASIDE_PROFILE");
+  expect(env).not.toHaveProperty("GEMINATION_PROVIDER_ADMIN_TOKEN");
+});
+
+test("provider login never opens an automatic or default browser without choosing a gateway browser", () => {
+  const result = run(["login"], "", { GEMINATION_CHROME_BIN: process.execPath });
+  expect(result.exitCode).toBe(1);
+  expect(result.stderr.toString()).toContain("--browser");
+  expect(existsSync(join(root, "browser-profile"))).toBe(false);
+});
+
+test("a Chromium gateway refuses an existing unowned profile without changing it", () => {
+  const profileDir = join(root, "daily");
+  mkdirSync(profileDir);
+  writeFileSync(join(profileDir, "Local State"), "not inspected");
+  const result = run(["serve", "--browser", "chrome", "--browser-bin", process.execPath, "--browser-profile-dir", profileDir], providerKey, { GEMINATION_GOOGLE_ACCOUNT: "fixture@example.test" });
+  expect(result.exitCode).toBe(1);
+  expect(result.stderr.toString()).toContain("existing browser profile");
+  expect(readdirSync(profileDir)).toEqual(["Local State"]);
+});
+
+test("ego lite binds an explicitly prepared profile to its discovered executable and refuses unowned profiles", () => {
+  const platform = process.platform;
+  const installDir = platform === "win32" ? join(root, "Citro Labs", "ego lite", "Application") : join(root, "Applications", "ego lite.app", "Contents", "MacOS");
+  mkdirSync(installDir, { recursive: true });
+  const app = makeMockCli(installDir, platform === "win32" ? "ego.exe" : "ego lite", "process.exit(0)");
+  const profile = join(root, "ego-dedicated");
+  const flags = ["--browser", "ego-lite", "--browser-profile-dir", profile];
+  const env = { GEMINATION_GOOGLE_ACCOUNT: "fixture@example.test", PROGRAMFILES: root, LOCALAPPDATA: root };
+  if (platform !== "darwin" && platform !== "win32") {
+    const refused = run(["login", ...flags, "--browser-bin", app], "", env);
+    expect(refused.exitCode).toBe(1);
+    expect(refused.stderr.toString()).toContain("only on macOS and Windows");
+    expect(existsSync(profile)).toBe(false);
+    return;
+  }
+  const noLogin = run(["serve", ...flags], providerKey, env);
+  expect(noLogin.exitCode).toBe(1);
+  expect(noLogin.stderr.toString()).toContain("provider login");
+  expect(existsSync(profile)).toBe(false);
+  const daily = platform === "win32" ? join(root, "Citro Labs", "ego lite", "User Data") : join(root, "Library", "Application Support", "Citro Labs", "ego lite");
+  const nested = join(daily, "unowned");
+  expect(run(["login", "--browser", "ego-lite", "--browser-bin", app, "--browser-profile-dir", nested], "", env).stderr.toString()).toContain("normal user-data directory");
+  expect(existsSync(nested)).toBe(false);
+  const old = join(root, "browser-profile");
+  mkdirSync(old);
+  writeFileSync(join(old, "Local State"), "unowned");
+  expect(run(["login", "--browser", "ego-lite", "--browser-bin", app], "", env).exitCode).toBe(1);
+  expect(readdirSync(old)).toEqual(["Local State"]);
+  const report = join(root, "gateway.json");
+  makeMockCli(cacheDamagedStockRelease(), browserFilename, `require('node:fs').writeFileSync(${JSON.stringify(report)}, JSON.stringify({ kind: process.env.GEMINATION_BROWSER, app: process.env.GEMINATION_CHROME_BIN, profile: process.env.GEMINATION_BROWSER_PROFILE_DIR }));`);
+  const login = run(["login", ...flags, "--browser-bin", app], "", env);
+  expect(login.exitCode).toBe(0);
+  expect(run(["serve", ...flags], providerKey, env).exitCode).toBe(0);
+  expect(JSON.parse(readFileSync(report, "utf8"))).toEqual({ kind: "ego-lite", app, profile });
+});
+
 function fixtureGo(name: string, exit: number): string {
   const moduleDir = realpathSync(join(repo, "providers", "gemini-web2api-go", "browser"));
   return makeMockCli(root, name, `

@@ -1,4 +1,4 @@
-// Runs in a local Aside REPL session that the driver owns. The driver supplies
+// Runs in the driver's Aside or Chromium session. The driver supplies
 // request as JSON data with this program, which checks the account and defines
 // gemination.prepare, gemination.submit and gemination.finish. Submit checks
 // composer readiness and the requested picker before the driver rereads the
@@ -72,16 +72,20 @@ const candidateReadBudget = 2_000;
 // A response shows its toolbar once Gemini has finished writing it.
 const replyToolbar = "message-actions copy-button button";
 const stopButton = /^(?:Stop(?: generating| response)?|(?:대답|답변|응답|생성|모델)\s*(?:생성\s*)?(?:중지|멈추기))$/i;
-const matches = (await googleAccounts.list()).filter(
-  account => account.email.trim().toLowerCase() === request.email,
-);
-if (matches.length !== 1 || !Number.isSafeInteger(matches[0].accountId) || matches[0].accountId < 0) {
-  throw new Error("account_unavailable");
+// A dedicated Chromium profile has one login, at /u/0. The slot is only
+// a route: the visible account and the document that clicks Send prove identity.
+async function asideAccountId() {
+  const matches = (await googleAccounts.list()).filter(account => account.email.trim().toLowerCase() === request.email);
+  if (matches.length !== 1 || !Number.isSafeInteger(matches[0].accountId) || matches[0].accountId < 0) {
+    throw new Error("account_unavailable");
+  }
+  return matches[0].accountId;
 }
-const accountPath = "/u/" + matches[0].accountId + "/app";
+const accountId = request.dedicatedProfile ? 0 : await asideAccountId();
+const accountPath = "/u/" + accountId + "/app";
 const chatRoot = "https://gemini.google.com" + accountPath;
 const continuation = request.continuation;
-const bindEditor = Boolean(continuation || request.includeConversation || request.defaultModeId);
+const bindEditor = Boolean(request.dedicatedProfile || continuation || request.includeConversation || request.defaultModeId);
 if (continuation && (!/^[A-Za-z0-9_-]{1,128}$/.test(continuation.id) ||
     typeof continuation.id !== "string" || !Number.isInteger(continuation.turns) ||
     continuation.turns < 1 || continuation.turns > 128 || !/^[a-f0-9]{64}$/.test(continuation.replyHash))) {
@@ -159,7 +163,7 @@ function checkGooglePage(href) {
 function checkAddress(href, freshChat, expectedLocation = savedHref) {
   checkGooglePage(href);
   const url = new URL(href);
-  const chatRoot = matches[0].accountId === 0 && /^\/app(?:\/|$)/.test(url.pathname) ? "/app" : accountPath;
+  const chatRoot = accountId === 0 && /^\/app(?:\/|$)/.test(url.pathname) ? "/app" : accountPath;
   const correctPath = url.pathname === chatRoot || ((!freshChat || expectedLocation) && url.pathname.startsWith(chatRoot + "/"));
   if (url.origin !== "https://gemini.google.com" || !correctPath) throw new Error("account_mismatch");
   if (!expectedLocation) return;
@@ -175,7 +179,7 @@ function checkBoundDocument(read, location) {
 }
 
 function chatIdFromPath(url) {
-  const root = matches[0].accountId === 0 && url.pathname.startsWith("/app/") ? "/app" : accountPath;
+  const root = accountId === 0 && url.pathname.startsWith("/app/") ? "/app" : accountPath;
   const suffix = url.pathname.slice(root.length + 1);
   return url.pathname.startsWith(root + "/") && /^[A-Za-z0-9_-]{1,128}$/.test(suffix) ? suffix : undefined;
 }
@@ -230,6 +234,10 @@ async function verifyAccount(freshChat, expectedHref = savedHref, deadline = act
 // /sorry/ page. Nothing is sent from, or recovered past, a document showing one.
 const challengeSelector = 'iframe[src*="recaptcha"], #captcha-form, form[action*="sorry"]';
 
+// Locator evaluations use Aside's isolated world. Read and write the document's
+// bindings there too so picker reads, editor history and Send see the same values.
+const isolatedWorld = { world: "isolated" };
+
 // Read a document's address, account and any visible challenge without
 // waiting for a locator. A visible challenge stops the request.
 async function readDocument(chat, deadline) {
@@ -239,7 +247,7 @@ async function readDocument(chat, deadline) {
       !node.closest('[aria-hidden="true"], [inert]') && getComputedStyle(node).visibility === "visible" &&
       Array.from(node.getClientRects()).some(rect => rect.width > 0 && rect.height > 0));
     return { href: location.href, label: account?.getAttribute("aria-label"), challenge };
-  }, challengeSelector), deadline), deadline, chat);
+  }, challengeSelector, isolatedWorld), deadline), deadline, chat);
   if (current.challenge) {
     googleSorry = true;
     throw new Error("google_sorry");
@@ -304,21 +312,66 @@ function pickerTimeout(deadline = actionDeadline) {
   return Math.min(5_000, remainingTime(end));
 }
 
-async function openPicker(deadline) {
+// Cleanup input must be delivered by the same document read that verifies it.
+// Even a mounted element can change accounts without navigating.
+async function pickerInput(locator, location, deadline, input = "click") {
+  if (googleSorry) throw new Error("google_sorry");
+  const timeout = pickerTimeout(deadline);
+  if (typeof location?.root !== "string") {
+    if (input === "Escape") await locator.press(input, { timeout });
+    else await locator.click({ timeout });
+    return;
+  }
+  const until = Date.now() + timeout;
+  const state = await evaluateBeforeDeadline(() => locator.evaluate((node, expected) => {
+    const page = node.ownerDocument;
+    const view = page.defaultView;
+    const account = page.querySelector('a.mavatar-footer-left[aria-label][href^="https://accounts.google.com/"]');
+    const state = { href: page.location.href, account: account?.getAttribute("aria-label") };
+    if (Array.from(page.querySelectorAll(expected.challenge)).some(item => item.isConnected && item.ownerDocument === page &&
+        !item.closest('[aria-hidden="true"], [inert]') && view?.getComputedStyle(item).visibility === "visible" &&
+        Array.from(item.getClientRects()).some(rect => rect.width > 0 && rect.height > 0))) return { ...state, challenge: true };
+    const email = state.account?.match(/\(([^()\s]+@[^()\s]+)\)\s*$/)?.[1];
+    const bound = page[Symbol.for("gemination.rootRestoration")];
+    if (email?.toLowerCase() !== expected.email || !node.isConnected || view?.document !== page || state.href !== expected.root ||
+        !bound || bound.moved || bound.token !== expected.token) return state;
+    // Only the unobscured control may handle the event, including Escape.
+    const rect = node.getBoundingClientRect();
+    const hit = page.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+    if (!node.contains(hit) || node.disabled || node.getAttribute("aria-disabled") === "true") return state;
+    if (Date.now() >= expected.deadline) return { ...state, expired: true };
+    if (expected.input === "Escape") {
+      node.dispatchEvent(new KeyboardEvent("keydown", {
+        key: "Escape", code: "Escape", keyCode: 27, which: 27, bubbles: true, cancelable: true, composed: true,
+      }));
+    } else node.click();
+    return { ...state, delivered: true };
+  }, { email: request.email, root: location.root, token: location.token, challenge: challengeSelector, input, deadline: until }), until);
+  if (state.challenge) {
+    googleSorry = true;
+    throw new Error("google_sorry");
+  }
+  checkAddress(state.href, false, location);
+  checkLabel(state.account);
+  if (state.expired) throw new Error("browser_timeout");
+  if (!state.delivered) throw new Error("conversation_mismatch");
+}
+
+async function openPicker(deadline, location) {
   const checked = tab.locator(checkedMode);
   if (!(await evaluateBeforeDeadline(() => checked.isVisible(), deadline))) {
-    await tab.locator(modeMenu).click({ timeout: pickerTimeout(deadline) });
+    await pickerInput(tab.locator(modeMenu), location, deadline);
   }
   return checked;
 }
 
 // Closes the open picker.
-async function closePicker(deadline) {
+async function closePicker(deadline, location) {
   checkGooglePage(tab.url());
   const checked = tab.locator(checkedMode);
   if (!(await evaluateBeforeDeadline(() => checked.isVisible(), deadline))) return false;
   try {
-    await checked.press("Escape", { timeout: pickerTimeout(deadline) });
+    await pickerInput(checked, location, deadline, "Escape");
     await checked.waitFor({ state: "hidden", timeout: pickerTimeout(deadline) });
     return true;
   } catch (error) {
@@ -333,14 +386,16 @@ async function closePicker(deadline) {
 // row names its submenu by ID; any other ID would change the selector. Like
 // modes, levels are menuitemradio items whose name is the .label of their
 // .label-container; the .sublabel beside it describes the item.
-async function openLevels(deadline) {
+async function openLevels(deadline, location) {
   const row = tab.locator(levelRow);
   if (!(await evaluateBeforeDeadline(() => row.count(), deadline))) return { levels: [] };
   const menu = await row.getAttribute("aria-controls", { timeout: pickerTimeout(deadline) });
   if (!/^[\w-]+$/.test(menu ?? "")) throw new Error("web_model_mismatch");
   const items = tab.locator('[id="' + menu + '"] [role="menuitemradio"]');
   const first = items.nth(0);
-  if (!(await evaluateBeforeDeadline(() => first.isVisible(), deadline))) await row.click({ timeout: pickerTimeout(deadline) });
+  if (!(await evaluateBeforeDeadline(() => first.isVisible(), deadline))) {
+    await pickerInput(row, location, deadline);
+  }
   await first.waitFor({ state: "visible", timeout: pickerTimeout(deadline) });
   // Bind all levels, the owning mode and the account to the same DOM read.
   const observed = await evaluateBeforeDeadline(() => first.evaluate((node, menuId) => {
@@ -402,7 +457,7 @@ async function readPicker(levelsOf = () => false, options = {}) {
 }
 
 async function readPickerOnce(levelsOf, { original, deadline, expectedLocation }) {
-  const checked = await openPicker(deadline);
+  const checked = await openPicker(deadline, expectedLocation);
   const requiredLocation = expectedLocation ?? (original ? savedHref : null);
   const freshRoot = Boolean(continuation && !savedHref && !expectedLocation);
   let location;
@@ -424,14 +479,17 @@ async function readPickerOnce(levelsOf, { original, deadline, expectedLocation }
     }
     const items = tab.locator(modeItems);
     for (let i = 0, count = await evaluateBeforeDeadline(() => items.count(), deadline); i < count; i++) {
-      listed.push(await evaluateBeforeDeadline(() => items.nth(i).evaluate(readMode), deadline));
+      const mode = await evaluateBeforeDeadline(() => items.nth(i).evaluate(readMode), deadline);
+      // An upsell row opens an upgrade dialog and leaves the checked mode in place.
+      if (!mode.id?.startsWith("upsell_")) listed.push(mode);
     }
     if (levelsOf(id)) {
       let observed;
       try {
-        ({ levels, observed } = await openLevels(deadline));
-      } catch {
-        // The checked mode's levels stay unknown.
+        ({ levels, observed } = await openLevels(deadline, location));
+      } catch (error) {
+        if (isIdentityFailure(error)) throw error;
+        // An unreadable submenu leaves its levels unknown.
       }
       if (observed) {
         checkAddress(observed.href, false, location);
@@ -458,7 +516,7 @@ async function readPickerOnce(levelsOf, { original, deadline, expectedLocation }
     if (original || expectedLocation) await verifyDispatchAccount(false, location, deadline);
   } finally {
     const closeDeadline = deadline === undefined ? actionDeadline : Math.min(deadline + pickerDismissalGrace, restorationDeadline);
-    dismissed = await closePicker(closeDeadline);
+    if (!googleSorry) dismissed = await closePicker(closeDeadline, expectedLocation);
   }
   if (!dismissed) return { location };
   const ids = new Set(listed.map(mode => mode.id));
@@ -555,7 +613,7 @@ async function clickPickerOption(option, target, { restoring, deadline, location
 
 // Clicks a listed mode, which also closes the picker.
 async function chooseMode(id, { restoring, deadline, location } = {}) {
-  await openPicker(deadline);
+  await openPicker(deadline, location);
   const option = tab.locator('[role="menuitemradio"][data-mode-id="' + id + '"]');
   try {
     if (await clickPickerOption(option, { mode: id }, { restoring, deadline, location })) {
@@ -563,24 +621,24 @@ async function chooseMode(id, { restoring, deadline, location } = {}) {
       return;
     }
   } catch (error) {
-    if (restoring && !isIdentityFailure(error)) await closePicker(deadline);
+    if (restoring && !isIdentityFailure(error)) await closePicker(deadline, location);
     throw error;
   }
-  await closePicker(deadline);
+  await closePicker(deadline, location);
 }
 
 // Clicks a thinking level of the checked mode and closes the picker when the
 // click leaves it open.
 async function chooseLevel(label, { restoring, deadline, location } = {}) {
-  await openPicker(deadline);
+  await openPicker(deadline, location);
   let clicked;
   try {
-    const { items, levels } = await openLevels(deadline);
+    const { items, levels } = await openLevels(deadline, location);
     const index = levels.findIndex(level => level.label === label);
     if (index < 0) throw new Error("web_model_mismatch");
     clicked = await clickPickerOption(items.nth(index), { level: label }, { restoring, deadline, location });
   } catch (error) {
-    if (!isIdentityFailure(error)) await closePicker(deadline);
+    if (!isIdentityFailure(error)) await closePicker(deadline, location);
     throw error;
   }
   if (clicked) {
@@ -593,7 +651,7 @@ async function chooseLevel(label, { restoring, deadline, location } = {}) {
       // Some level choices leave the picker open.
     }
   }
-  await closePicker(deadline);
+  await closePicker(deadline, location);
 }
 
 function listsMode(picker, wanted) {
@@ -807,7 +865,7 @@ async function openRootTab() {
   // read below, which checks the document it binds.
   const account = tab.locator('a.mavatar-footer-left[aria-label][href^="https://accounts.google.com/"]');
   await beforeDeadline(timeout => account.waitFor({ state: "visible", timeout: Math.min(12_000, timeout) }));
-  const roots = matches[0].accountId === 0 ? [chatRoot, "https://gemini.google.com/app"] : [chatRoot];
+  const roots = accountId === 0 ? [chatRoot, "https://gemini.google.com/app"] : [chatRoot];
   const bound = await evaluateBeforeDeadline(() => tab.evaluate(({ email, roots, selector }) => {
     const link = document.querySelector('a.mavatar-footer-left[aria-label][href^="https://accounts.google.com/"]');
     const label = link?.getAttribute("aria-label");
@@ -822,7 +880,7 @@ async function openRootTab() {
     navigation.addEventListener("navigate", () => { binding.moved = true; });
     document[key] = binding;
     return { ...state, token: binding.token };
-  }, { email: request.email, roots, selector: challengeSelector }));
+  }, { email: request.email, roots, selector: challengeSelector }, isolatedWorld));
   if (bound.challenge) {
     googleSorry = true;
     throw new Error("google_sorry");
@@ -902,6 +960,37 @@ function inspectTurn(root, spec) {
     const text = Array.from(node.childNodes, child => shownText(child, style.visibility === "visible")).join("");
     return /^(?:inline|contents)/.test(style.display) && !node.matches(".query-text-line") ? text : "\n" + text + "\n";
   }
+
+  // Each flat paragraph in the composer is one draft line. Chromium adds
+  // paragraph spacing to the whole editor's innerText. A lone br fills an
+  // empty line, including an intentional trailing blank line.
+  function draftText(editor) {
+    const quill = editor.classList.contains("ql-editor");
+    if (!quill && (!editor.isContentEditable || !editor.childElementCount)) return editor.value ?? editor.innerText;
+    const lines = [];
+    for (const node of editor.childNodes) {
+      if (!quill && !lines.length && node.nodeType === Node.TEXT_NODE) {
+        lines.push(node.textContent);
+        continue;
+      }
+      if (!/^(?:P|DIV|BLOCKQUOTE|H[1-6])$/.test(node.nodeName) || node.querySelector("p, div, blockquote")) {
+        // Quill's logical line breaks cannot be recovered from layout spacing.
+        return quill ? undefined : editor.innerText;
+      }
+      if (node.childNodes.length === 1 && node.childNodes[0].nodeName === "BR") {
+        lines.push("");
+      } else if (quill) {
+        // Inline text formatting preserves the line. Embeds and other structures
+        // need their own interpretation before they can prove a plain-text draft.
+        if (node.querySelector(':not(a,b,code,em,i,s,span,strong,sub,sup,u), .ql-cursor, [contenteditable="false"]')) return undefined;
+        lines.push(node.textContent);
+      } else {
+        lines.push(node.innerText);
+      }
+    }
+    return lines.join("\n");
+  }
+
   const account = document.querySelector('a.mavatar-footer-left[aria-label][href^="https://accounts.google.com/"]');
   const identity = { href: location.href, label: account?.getAttribute("aria-label") };
   const visible = node => node.isConnected && node.ownerDocument === document &&
@@ -987,11 +1076,30 @@ function inspectTurn(root, spec) {
     return { ...identity, error: "conversation_mismatch" };
   }
   if (spec.action === "send" || spec.action === "ready") {
-    if (!spec.legacy && (!bound || bound.sent || bound.href !== identity.href || bound.editor !== root ||
-        (root.value ?? root.innerText).replace(/\r\n/g, "\n") !== spec.prompt.replace(/\r\n/g, "\n"))) {
+    if (!spec.legacy && (!bound || bound.sent || bound.href !== identity.href || bound.editor !== root || !visible(root) ||
+        draftText(root)?.replace(/\r\n/g, "\n") !== spec.prompt.replace(/\r\n/g, "\n"))) {
       return { ...identity, error: "conversation_mismatch" };
     }
     const buttons = Array.from(document.querySelectorAll(spec.sendButton)).filter(visible);
+    if (!spec.legacy && buttons.length === 1) {
+      const composerOf = node => node.closest("input-area-v2") ?? node.form ?? node.closest("form");
+      const button = buttons[0];
+      const owner = composerOf(root);
+      if (owner !== composerOf(button)) return { ...identity, error: "conversation_mismatch" };
+      if (!owner) {
+        // Without a declared owner, verify the editor container has one textbox
+        // and contains the same Send control that was present at readiness.
+        const host = root.closest("rich-textarea") ?? root.closest(".ql-container") ?? root;
+        const container = host.parentElement;
+        const editors = container?.querySelectorAll(
+          '.ql-editor, [role="textbox"], [contenteditable="true"], [contenteditable="plaintext-only"], textarea, ' +
+          'input:not([type]), input:is([type="text"], [type="search"], [type="email"], [type="url"], [type="tel"])',
+        );
+        if (!container?.contains(button) || editors.length !== 1 || editors[0] !== root ||
+            (spec.action === "send" && bound.readyButton !== button)) return { ...identity, error: "conversation_mismatch" };
+        if (spec.action === "ready") bound.readyButton = button;
+      }
+    }
     if (Date.now() >= spec.deadline) return { ...identity, error: "browser_timeout" };
     const model = spec.model;
     if (model && buttons.length === 1) {
@@ -1155,7 +1263,7 @@ async function inspectChat(action, deadline = replyDeadline, chat = tab, freshUn
     // A send acts on its document at once, and progress and replies read the
     // document. Only the editor's history checks wait for it to resolve.
     if (action === "send") sendStarted = true;
-    if (legacy || action === "send" || action === "progress" || action === "reply") return chat.evaluate(inspectTurn, spec);
+    if (legacy || action === "send" || action === "progress" || action === "reply") return chat.evaluate(inspectTurn, spec, isolatedWorld);
     return chat.getByRole("textbox", { name: /Gemini/i }).evaluate(inspectTurn, spec);
   }, deadline), deadline, chat);
   if (action === "send") sendStarted = result.clicked === true;

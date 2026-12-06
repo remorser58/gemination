@@ -11,6 +11,7 @@ import {
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, posix, resolve, win32 } from "node:path";
 import { getAccountsBaseDir } from "./accounts.ts";
+import { egoUserDataDir } from "./chromium-settings.ts";
 import { ensureDirSecure, expandTilde } from "./config.ts";
 import { maskSecrets } from "./secrets-shield.ts";
 import type { AuditEntry } from "./types.ts";
@@ -43,6 +44,10 @@ export function buildSanitizedChildEnv(): NodeJS.ProcessEnv {
       case "GEMINATION_PROVIDER_API_KEY":
       case "GEMINATION_PROVIDER_ADMIN_TOKEN":
       case "GEMINATION_ASIDE_PROFILE":
+      case "GEMINATION_BROWSER":
+      case "GEMINATION_CHROME_BIN":
+      case "GEMINATION_BROWSER_PROFILE_DIR":
+      case "GEMINATION_BROWSER_HEADLESS":
       case "GEMINATION_GOOGLE_ACCOUNT":
       case "GEMINATION_ASIDE_MODE_ID":
         delete env[name];
@@ -109,6 +114,10 @@ export function getSensitiveDeniedPaths(
     configDir,
     getAccountsBaseDir(configDir),
   ];
+  const dedicatedProfile = process.env.GEMINATION_BROWSER_PROFILE_DIR;
+  if (dedicatedProfile && isAbsolute(dedicatedProfile)) candidates.push(dedicatedProfile);
+  const egoRoot = egoUserDataDir(targetPlatform);
+  if (egoRoot) candidates.push(egoRoot);
 
   if (targetPlatform === "darwin") {
     candidates.push(

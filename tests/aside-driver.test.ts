@@ -62,9 +62,12 @@ function fakeNavigation(): FakeNavigation {
   };
 }
 
+type PageWorld = "main" | "isolated";
+type EvaluateOptions = { readonly world?: PageWorld };
+
 type ChatTurns = {
   nodes: ChatTurn[];
-  binding: unknown;
+  bindings: Partial<Record<PageWorld, unknown>>;
   challenge: boolean;
   add(turn: ChatTurn): void;
   ask(prompt: string): void;
@@ -84,7 +87,7 @@ function chatTurns(): ChatTurns {
   const observers = new Set<Observer>();
   const chat: ChatTurns = {
     nodes: [],
-    binding: undefined,
+    bindings: {},
     challenge: false,
     add(turn) {
       chat.nodes.push(turn);
@@ -131,19 +134,25 @@ function chatTurns(): ChatTurns {
 // address is the document's live location; a click mounts the submitted turn
 // unless send reports that the tab left this chat first.
 function evaluateInPage<T>(read: (input: never) => T, href: string, {
-  label = "Google Account: Example (" + email + ")", input, send, ready, now = Date.now, document, globals, chat = chatTurns(), address = () => href,
+  label = "Google Account: Example (" + email + ")", input, send, ready, now = Date.now, document, globals, chat = chatTurns(), address = () => href, world = "main",
 }: {
   label?: string | null; input?: unknown; send?: () => boolean | void; ready?: () => boolean;
   now?: () => number; document?: object; globals?: object; chat?: ChatTurns; address?: () => string;
+  world?: PageWorld;
 } = {}): T {
   const selector = 'a.mavatar-footer-left[aria-label][href^="https://accounts.google.com/"]';
   const account = label === null ? null : { getAttribute: (name: string) => name === "aria-label" ? label : null };
   const click = () => {
     if (send?.() !== false) chat.ask((input as { prompt?: string } | undefined)?.prompt ?? "");
   };
+  // Browser worlds share the DOM, but each has its own JS properties on document.
+  // Give the main world's symbol properties distinct keys on the fixture's shared nodes.
+  const symbols = world === "isolated" ? Symbol : new Proxy(Symbol, {
+    get: (target, key) => key === "for" ? (name: string) => Symbol.for("main world/" + name) : Reflect.get(target, key),
+  });
   const page = {
-    get [Symbol.for("gemination.verifiedTurn")]() { return chat.binding; },
-    set [Symbol.for("gemination.verifiedTurn")](binding: unknown) { chat.binding = binding; },
+    get [symbols.for("gemination.verifiedTurn")]() { return chat.bindings[world]; },
+    set [symbols.for("gemination.verifiedTurn")](binding: unknown) { chat.bindings[world] = binding; },
     querySelector: (candidate: string) => candidate === selector ? account : null,
     querySelectorAll: (candidate: string): object[] => {
       const turns = chat.select(candidate, page);
@@ -155,7 +164,7 @@ function evaluateInPage<T>(read: (input: never) => T, href: string, {
   const location = { get href() { return address(); }, get pathname() { return new URL(address()).pathname; } };
   return new Script(`(${read.toString()})(input)`).runInNewContext({
     Node: { TEXT_NODE: 3 }, URL, MutationObserver: chat.Observer, navigation: chat.navigation, ...globals,
-    input, location, document: document ?? page, Date: { now },
+    input, location, document: document ?? page, Date: { now }, Symbol: symbols,
     getComputedStyle: (node: { computedStyle?: () => object }) => node?.computedStyle?.() ?? { display: "block", visibility: "visible" },
   });
 }
@@ -224,7 +233,7 @@ test.each(cases)("fails closed when $scenario", async ({ accounts, visible, afte
       opened++;
       return {
         url: () => url,
-        evaluate: <T>(read: (input: never) => T, input?: unknown) => evaluateInPage(read, url, { input, send: () => { sends++; } }),
+        evaluate: <T>(read: (input: never) => T, input?: unknown, options?: EvaluateOptions) => evaluateInPage(read, url, { ...options, input, send: () => { sends++; } }),
         locator: () => ({
           waitFor: () => {}, count: () => 0,
           getAttribute: () => "Google Account: Example (" + ((sends ? afterSend : visible[checks++]) ?? email) + ")",
@@ -296,9 +305,9 @@ test.each([
     openTab: (url: string) => ({
       // The tab's last reported URL can lag behind the current document.
       url: () => url,
-      evaluate: <T>(read: (input: never) => T, input?: unknown) => {
+      evaluate: <T>(read: (input: never) => T, input?: unknown, options?: EvaluateOptions) => {
         if (evaluationStalls) return new Promise<T>(() => {});
-        const result = evaluateInPage(read, href ?? url, { label, input, send: () => { sends++; }, now: () => now });
+        const result = evaluateInPage(read, href ?? url, { ...options, label, input, send: () => { sends++; }, now: () => now });
         if (snapshotTime !== undefined) now = snapshotTime;
         return result;
       },
@@ -342,7 +351,7 @@ test.each(["account", "editor"])("preserves google_sorry when the $scenario wait
     googleAccounts: { list: () => [{ email, accountId: 1 }] },
     snapshot: () => ({ tree: "", diff: "" }),
     openTab: () => ({
-      evaluate: <T>(read: (input: never) => T, input?: unknown) => evaluateInPage(read, address, { input, send: () => { sends++; } }),
+      evaluate: <T>(read: (input: never) => T, input?: unknown, options?: EvaluateOptions) => evaluateInPage(read, address, { ...options, input, send: () => { sends++; } }),
       url: () => address,
       locator: () => ({ waitFor: () => redirect("account"), getAttribute: () => "Google Account (" + email + ")" }),
       getByRole: () => ({ waitFor: () => redirect("editor") }),
@@ -373,7 +382,7 @@ test.each(["account", "editor"])("stops with Google's refusal when Gemini shows 
     openTab: (url: string) => ({
       url: () => url,
       // The challenge covers the page; no account link is shown.
-      evaluate: <T>(read: (input: never) => T, input?: unknown) => evaluateInPage(read, url, { input, chat, label: null, now: () => now }),
+      evaluate: <T>(read: (input: never) => T, input?: unknown, options?: EvaluateOptions) => evaluateInPage(read, url, { ...options, input, chat, label: null, now: () => now }),
       locator: () => ({ waitFor: ({ timeout }: { timeout: number }) => timedOut("account", timeout), count: () => 0, getAttribute: () => "Google Account (" + email + ")" }),
       getByRole: () => ({ waitFor: ({ timeout }: { timeout: number }) => timedOut("editor", timeout), fill: () => {} }),
     }),
@@ -402,7 +411,7 @@ test.each([
       let address = url;
       return {
         url: () => address,
-        evaluate: <T>(read: (input: never) => T, input?: unknown) => evaluateInPage(read, address, { input, now: () => now, send: () => { sent = true; now = sentAt; } }),
+        evaluate: <T>(read: (input: never) => T, input?: unknown, options?: EvaluateOptions) => evaluateInPage(read, address, { ...options, input, now: () => now, send: () => { sent = true; now = sentAt; } }),
         locator: (selector: string) => ({
           waitFor: ({ timeout }: { timeout: number }) => {
             if (sent && selector.includes("copy-button")) {
@@ -450,7 +459,7 @@ test.each([
       let sent = false;
       return {
         url: () => url,
-        evaluate: <T>(read: (input: never) => T, input?: unknown) => evaluateInPage(read, url, { input, now: () => now, send: () => { sent = true; } }),
+        evaluate: <T>(read: (input: never) => T, input?: unknown, options?: EvaluateOptions) => evaluateInPage(read, url, { ...options, input, now: () => now, send: () => { sent = true; } }),
         locator: (selector: string) => ({
           waitFor: ({ timeout }: { timeout: number }) => {
             // The reply completes 500 ms before the deadline.
@@ -492,7 +501,7 @@ test("opens one chat tab at the account's chat root per request and moves no tab
       const chat = chatTurns();
       return {
         url: () => url,
-        evaluate: <T>(read: (input: never) => T, input?: unknown) => evaluateInPage(read, url, { input, chat, send: () => {
+        evaluate: <T>(read: (input: never) => T, input?: unknown, options?: EvaluateOptions) => evaluateInPage(read, url, { ...options, input, chat, send: () => {
           sent = true;
           queueMicrotask(() => chat.answer(() => "answer"));
         } }),
@@ -613,7 +622,7 @@ async function renderedReply(root: FakeElement): Promise<string> {
       const chat = chatTurns();
       return {
         url: () => url,
-        evaluate: <T>(read: (input: never) => T, input?: unknown) => evaluateInPage(read, url, { input, chat, globals: { Element: FakeElement },
+        evaluate: <T>(read: (input: never) => T, input?: unknown, options?: EvaluateOptions) => evaluateInPage(read, url, { ...options, input, chat, globals: { Element: FakeElement },
           send: () => {
             sent = true;
             queueMicrotask(() => chat.answer(() => root));
@@ -690,8 +699,8 @@ test.each([
       const chat = chatTurns();
       return {
         url: () => url,
-        evaluate: <T>(read: (input: never) => T, input?: unknown) => evaluateInPage(read, sent ? href : url, {
-          input, chat, globals: { Element: FakeElement }, label: "Google Account: Example (" + (sent ? label : email) + ")",
+        evaluate: <T>(read: (input: never) => T, input?: unknown, options?: EvaluateOptions) => evaluateInPage(read, sent ? href : url, {
+          ...options, input, chat, globals: { Element: FakeElement }, label: "Google Account: Example (" + (sent ? label : email) + ")",
           send: () => {
             sent = true;
             queueMicrotask(() => chat.answer(() => element("div", reply)));
@@ -854,7 +863,7 @@ function resendPage({ allowResend = true, minSendIntervalMs = 0, sendAt = 0, ove
           showAddress();
           return href();
         },
-        evaluate: <T>(read: (input: never) => T, input?: { action: string }) => {
+        evaluate: <T>(read: (input: never) => T, input?: { action: string }, options?: EvaluateOptions) => {
           showAddress();
           if (first && destroyFirstRead && typeof input === "string") {
             // Google's refusal page replaces the document while it is read.
@@ -888,7 +897,7 @@ function resendPage({ allowResend = true, minSendIntervalMs = 0, sendAt = 0, ove
           if (responseCount() && !chat.select("model-response", chat)!.length) chat.answer(() => answer ?? "");
           const label = first ? undefined : replacementAccountChanged ? "Google Account (other@example.org)" : replacementOnOpen?.label;
           const at = () => first && input?.action === "reply" ? firstReplyHref ?? href() : href();
-          return evaluateInPage(read, at(), { input, label, now: () => now, send, chat, address: at, ready: () => {
+          return evaluateInPage(read, at(), { ...options, input, label, now: () => now, send, chat, address: at, ready: () => {
             if (!first && progressWhilePreparingComposer) lateProgress = progressWhilePreparingComposer;
             now = Math.max(now, readyAt);
             return true;
@@ -949,7 +958,7 @@ function resendPage({ allowResend = true, minSendIntervalMs = 0, sendAt = 0, ove
     keepWriting: (id: string) => { writing.add(id); },
     answerFirstWith: (text: string) => { firstText = text; },
     // The original tab loads its chat again: the new document holds no binding.
-    reloadFirst: () => { chats.get("tab-1")!.binding = undefined; },
+    reloadFirst: () => { chats.get("tab-1")!.bindings = {}; },
     redirectFirstDuringRace: () => { redirectFirstDuringRace = true; },
     slowFirstToolbar: () => { slowFirstToolbar = true; },
     failClose: (id: string) => { failingCloses.add(id); },
@@ -962,7 +971,7 @@ function resendPage({ allowResend = true, minSendIntervalMs = 0, sendAt = 0, ove
     stallFirstReply: () => { firstReplyStalls = true; },
     moveReplacement: (href: string) => { replacementHref = href; },
     delayTurnScan: (ms: number) => { turnScanDelay = ms; },
-    bindingOf: (id: string) => chats.get(id)!.binding,
+    bindingOf: (id: string) => chats.get(id)!.bindings.isolated ?? chats.get(id)!.bindings.main,
   };
 }
 
@@ -1686,10 +1695,10 @@ type ComplexSelector = { readonly parts: SimpleSelector[]; readonly combinators:
 function pickerPage({
   webModel, listModels, picker = true, sticky = false, userChoice, otherAccountAfterSend = false, fillError, afterFill, answers = ["answer"],
   checkedMode = primary, levels = { [quick.id]: quickLevels }, level = "Low", submenu = true, stickyLevel = false, userLevel, afterLevelRestore,
-  levelClickCloses = true, ariaLevels = false, menuId = "ng-menu-a34718-2",
+  levelClickCloses = true, ariaLevels = false, menuId = "ng-menu-a34718-2", extraItem,
   replacementFails, closeFails = false, onFill, pickerChange, accountChangesBeforeChoice = false,
   onPickerOpen, onPickerEscape, onCheckedModeRead, visiblePage,
-  onModeRead,
+  onModeRead, beforeMenuInput,
   onLevelRead, onLevelChecked, onComposerReady,
   allowResend = true, elapsedBeforePage = 0,
   replacementHrefOnFill, replacementAccountOnFill, slowPreparation,
@@ -1700,6 +1709,8 @@ function pickerPage({
   checkedMode?: { id: string }; levels?: Record<string, readonly string[]>; level?: string; submenu?: boolean; stickyLevel?: boolean; userLevel?: string;
   afterLevelRestore?: { mode?: string; account?: string };
   levelClickCloses?: boolean; ariaLevels?: boolean; menuId?: string;
+  extraItem?: { readonly id: string; readonly label: string };
+  beforeMenuInput?: (tab: string, action: "button" | "row" | "Escape") => void;
   replacementFails?: "first progress check" | "openTab" | "second progress check"; closeFails?: boolean;
   onFill?: (tab: string) => void;
   onPickerOpen?: (tab: string) => void;
@@ -1800,6 +1811,8 @@ function pickerPage({
     hidden = false;
     documentOf: () => object = () => ({});
     onClick: (() => void) | undefined;
+    onEscape: (() => void) | undefined;
+    left = 0;
     constructor(readonly tag: string, readonly attributes: Readonly<Record<string, string>>,
       content: readonly (PickerNode | string)[] = [], readonly target?: PickerTarget) {
       let text = "";
@@ -1829,6 +1842,7 @@ function pickerPage({
     // The element and its descendants in document order.
     get subtree(): PickerNode[] { return [this, ...this.children.flatMap(child => child.subtree)]; }
     getAttribute(name: string): string | null { return this.attributes[name] ?? null; }
+    getBoundingClientRect() { return { left: this.left, top: 0, width: 24, height: 24 }; }
     getClientRects(): { width: number; height: number }[] { return this.visible ? [{ width: 24, height: 24 }] : []; }
     matches(selector: string): boolean { return parseSelectorList(selector).some(complex => complexMatches(this, complex)); }
     querySelectorAll(selector: string): PickerNode[] { return this.subtree.slice(1).filter(node => node.matches(selector)); }
@@ -1842,6 +1856,9 @@ function pickerPage({
       return false;
     }
     click(): void { this.onClick?.(); }
+    dispatchEvent(event: KeyboardEvent): void {
+      if (event.type === "keydown" && event.key === "Escape" && event.bubbles) this.onEscape?.();
+    }
   }
 
   let now = elapsedBeforePage;
@@ -1878,6 +1895,7 @@ function pickerPage({
     now += timeout ?? 30_000;
     timedOut(step);
   };
+  const menuItems = extraItem ? [...pickerModes, extraItem] : pickerModes;
   const modeLabel = (mode: { id: string; label: string }) => mode.id === webModel?.id ? labelAfterFill ?? mode.label : mode.label;
   // The picker while the account checks shown: the mode menu button, and with
   // menu the open menu, whose level submenu is shown with submenu. ariaLevels
@@ -1938,7 +1956,7 @@ function pickerPage({
         node("div", "cdk-overlay-pane", { id: "cdk-overlay-2" }, [
           node("div", "popover-menu", { "data-test-id": "bard-mode-desktop-gem-menu" }, [
             node("gem-menu", "ng-star-inserted", { role: "menu", id: "ng-menu-a34718-1", "aria-disabled": "false", "data-test-id": "gem-mode-menu", "data-visible": "" }, [
-              ...pickerModes.map(modeItem),
+              ...menuItems.map(modeItem),
               ...(shownLevels ? [
                 node("mat-divider", "mat-divider mat-divider-horizontal ng-star-inserted", { role: "separator", "aria-orientation": "horizontal" }),
                 node("gem-menu-item", (submenuShown ? "active " : "") + "ng-star-inserted", {
@@ -1975,7 +1993,7 @@ function pickerPage({
       if (kind === "button" || kind === "row") result = kind;
       else if (kind === "level") {
         if (found.every(({ mode, targets }) => targets.length === (levels[mode.id]?.length ?? 0))) result = "levels";
-      } else if (found.every(({ targets }) => targets.length === pickerModes.length)) result = "modes";
+      } else if (found.every(({ targets }) => targets.length === menuItems.length)) result = "modes";
       else if (found.every(({ mode, targets }) => targets.length === 1 && ids(targets)[0] === mode.id)) result = "checked";
       else if (new Set(ids(all)).size === 1 && found.every(({ targets }) => targets.length === 1)) result = { option: ids(all)[0]! };
     }
@@ -2035,10 +2053,10 @@ function pickerPage({
         if (userLevel) thinking.selected[checked] = userLevel;
       };
       const modeClick = (mode: string) => {
-        if (!open || !pickerModes.some(item => item.id === mode)) timedOut("click");
+        if (!open || !menuItems.some(item => item.id === mode)) timedOut("click");
         trace.choices.push(mode);
         clickedIn.push(id);
-        if (!sticky) checked = mode;
+        if (!sticky && mode !== extraItem?.id) checked = mode;
         closeMenu();
       };
       const levelClick = (label: string) => {
@@ -2051,23 +2069,37 @@ function pickerPage({
           if (afterLevelRestore?.account) visibleAccount = afterLevelRestore.account;
         }
       };
+      const buttonClick = () => {
+        trace.menuClicks++;
+        if (open) return closeMenu();
+        open = true;
+        if (restoring() && ++restoreOpens === 2) changePicker("mode reopen");
+        if (!sent && trace.menuClicks === 2 && accountChangesBeforeChoice) visibleAccount = "other@example.org";
+        onPickerOpen?.(id);
+      };
+      const rowClick = () => { thinking.opens++; submenuOpen = submenu; levelListRead = false; };
       const geometry = { isConnected: true, closest: () => null, getClientRects: () => [{ width: 24, height: 24 }] };
       // The picker's elements belong to this tab's current document.
       let documentOf = (): object => pickerDocument;
       // The picker as this tab renders it now. The same state renders the same
       // elements, so a node read in one call is the node another call finds.
-      let rendering: { readonly key: string; readonly nodes: PickerNode[] } | undefined;
+      let rendering: { readonly document: object; readonly key: string; readonly nodes: PickerNode[] } | undefined;
       const rendered = (): PickerNode[] => {
         const key = JSON.stringify([checked, open, submenuOpen, picker, labelAfterFill, thinking.selected, levels]);
-        if (rendering?.key === key) return rendering.nodes;
+        const document = documentOf();
+        if (rendering?.document === document && rendering.key === key) return rendering.nodes;
         const nodes = pickerTree({ shown: checked, menu: open, submenu: submenuOpen, button: picker });
-        for (const node of nodes) {
-          node.documentOf = () => documentOf();
+        for (const [index, node] of nodes.entries()) {
+          node.left = index * 24;
+          node.documentOf = () => document;
           const target = node.target;
+          if (target?.kind === "button") node.onClick = buttonClick;
+          if (target?.kind === "row") node.onClick = rowClick;
+          if (target?.kind === "mode" && target.id === checked) node.onEscape = () => { onPickerEscape?.(); closeMenu(); };
           if (target?.kind === "mode") node.onClick = () => modeClick(target.id);
           if (target?.kind === "level") node.onClick = () => levelClick(target.label);
         }
-        rendering = { key, nodes };
+        rendering = { document, key, nodes };
         return nodes;
       };
       const pickerDocument = {
@@ -2093,25 +2125,33 @@ function pickerPage({
           }
           return rendered().filter(node => node.matches(selector));
         },
+        elementFromPoint(x: number, y: number): PickerNode | null {
+          return y >= 0 && y < 24 ? rendered().find(node => node.visible && x >= node.left && x < node.left + 24) ?? null : null;
+        },
         getElementById(elementId: string): PickerNode | null {
           return rendered().find(node => node.id === elementId) ?? null;
         },
       };
       const locator = (selector: string) => {
-        const target = locatorTarget(selector);
         const found = () => rendered().filter(node => node.matches(selector));
+        const target = locatorTarget(selector);
+        const evaluateFound = <T>(read: (node: unknown, argument?: unknown) => T, argument?: unknown) => {
+          if (argument && typeof argument === "object" && "input" in argument) {
+            if (target === "checked") beforeMenuInput?.(id, "Escape");
+            else if (target === "button" || target === "row") beforeMenuInput?.(id, target);
+          }
+          const node = found()[0];
+          if (!node) return timedOut("evaluate");
+          // Aside serializes these callbacks into the locator's browser world.
+          class KeyEvent { constructor(readonly type: string, init: KeyboardEventInit) { Object.assign(this, init); } }
+          return new Script(`(${read.toString()})(node, argument)`).runInNewContext({ node, argument, KeyboardEvent: KeyEvent, Date: { now: () => now } }) as T;
+        };
         if (target === "button") {
           return {
+            evaluate: evaluateFound,
             click: () => {
-              if (!found().length) timedOut("click");
-              trace.menuClicks++;
-              if (open) closeMenu();
-              else {
-                open = true;
-                if (restoring() && ++restoreOpens === 2) changePicker("mode reopen");
-                if (!sent && trace.menuClicks === 2 && accountChangesBeforeChoice) visibleAccount = "other@example.org";
-                onPickerOpen?.(id);
-              }
+              beforeMenuInput?.(id, "button");
+              (found()[0] ?? timedOut("click")).click();
             },
           };
         }
@@ -2130,10 +2170,8 @@ function pickerPage({
               return node.getAttribute(name);
             },
             evaluate: <T>(read: (node: unknown, argument?: unknown) => T, argument?: unknown) => {
-              const node = found()[0];
-              if (!node) return timedOut("evaluate");
               if (trace.fills.length && afterFill?.account) visibleAccount = afterFill.account;
-              const observed = read(node, argument);
+              const observed = evaluateFound(read, argument);
               if (listedModesRead) {
                 listedModesRead = false;
                 onCheckedModeRead?.();
@@ -2141,8 +2179,9 @@ function pickerPage({
               return observed;
             },
             press: (key: string, { timeout }: { timeout: number }) => {
-              onPickerEscape?.();
-              if (!open) {
+              beforeMenuInput?.(id, "Escape");
+              if (found().length) onPickerEscape?.();
+              if (!open || !found().length) {
                 now += timeout;
                 return timedOut("press");
               }
@@ -2158,7 +2197,7 @@ function pickerPage({
               const node = found()[i];
               if (!node) return timedOut("evaluate");
               const result = read(node);
-              if (i === pickerModes.length - 1) {
+              if (i === menuItems.length - 1) {
                 listedModesRead = true;
                 changePicker("mode read");
                 onModeRead?.();
@@ -2169,13 +2208,12 @@ function pickerPage({
         }
         if (target === "row") {
           return {
+            evaluate: evaluateFound,
             count: () => found().length,
             getAttribute: (name: string) => found()[0]?.getAttribute(name) ?? timedOut("getAttribute"),
             click: () => {
-              if (!found().length) timedOut("click");
-              thinking.opens++;
-              submenuOpen = submenu;
-              levelListRead = false;
+              beforeMenuInput?.(id, "row");
+              (found()[0] ?? timedOut("click")).click();
             },
           };
         }
@@ -2258,8 +2296,8 @@ function pickerPage({
         id, url: () => visibleHref, locator, pickerDocument, send, chat,
         // Places the picker's elements in another document, such as one that also shows the chat's turns.
         useDocument(current: () => object) { documentOf = current; },
-        evaluate: <T>(read: (input: never) => T, input?: unknown) => evaluateInPage(read, pickerDocument.location.href, {
-          input, document: pickerDocument, now: () => now, chat, address: () => pickerDocument.location.href, globals: { crypto },
+        evaluate: <T>(read: (input: never) => T, input?: unknown, options?: EvaluateOptions) => evaluateInPage(read, pickerDocument.location.href, {
+          ...options, input, document: pickerDocument, now: () => now, chat, address: () => pickerDocument.location.href, globals: { crypto },
         }),
         getByRole: () => ({
           waitFor: () => {},
@@ -2320,6 +2358,7 @@ type HistoryFixture = {
   readonly busyUntilMs?: number;
   readonly onPickerOpen?: (tab: string) => void;
   readonly onPickerEscape?: () => void;
+  readonly beforeMenuInput?: (tab: string, action: "button" | "row" | "Escape") => void;
   readonly onSavedModeRead?: (view: HistoryState["view"]) => void;
   readonly onSavedLevelRead?: (view: HistoryState["view"]) => void;
   readonly failOpenedModeRead?: boolean;
@@ -2338,6 +2377,12 @@ type HistoryFixture = {
 type HistoryView = {
   href: string; email: string; prompt: string; attached: boolean; replaced: boolean; answered: boolean; sendEnabled: boolean;
   sendVisible: boolean; challenge: boolean; onNavigate?: (next: string, commit: () => void) => void;
+  pickerCovered?: boolean;
+  editorHidden?: boolean;
+  foreignSendButton?: boolean;
+  withoutComposerOwner?: boolean;
+  editorReadOnly?: boolean;
+  draftLineTags?: readonly string[];
 };
 
 type HistoryState = {
@@ -2484,6 +2529,21 @@ function historyPage(options: HistoryFixture = {}) {
     }
     const location = { get href() { return view.href; }, get pathname() { return new URL(view.href).pathname; } };
     const getComputedStyle = (node: { computedStyle?: () => object }) => node?.computedStyle?.() ?? { display: "block", visibility: "visible" };
+    const composer = {};
+    const otherComposer = {};
+    const makeSendButton = (owner: object) => ({
+      get ownerDocument(): object { return doc; },
+      isConnected: true,
+      closest: (selector: string) => !view.withoutComposerOwner && selector.includes("input-area-v2") ? owner : null,
+      getClientRects: () => [{ width: view.sendVisible ? 24 : 0, height: 24 }],
+      click: send,
+    });
+    const sendButton = makeSendButton(composer);
+    const foreignButton = makeSendButton(otherComposer);
+    const editorContainer = {
+      contains: (node: object) => node === sendButton,
+      querySelectorAll: (): object[] => [editor],
+    };
     const makeDocument = () => ({
       get defaultView(): { document: object; getComputedStyle: typeof getComputedStyle } { return { document: doc, getComputedStyle }; },
       readyState: "complete",
@@ -2506,19 +2566,41 @@ function historyPage(options: HistoryFixture = {}) {
         if (selector === "user-query, model-response") return transcript.map(turnNode);
         if (selector.includes("send-button-container")) {
           if (!view.sendEnabled && selector.includes(":enabled")) return [];
-          return [{ ownerDocument: doc, isConnected: true, closest: () => null,
-            getClientRects: () => [{ width: view.sendVisible ? 24 : 0, height: 24 }], click: send }];
+          return [view.foreignSendButton ? foreignButton : sendButton];
         }
         return tab.pickerDocument.querySelectorAll(selector);
       },
       getElementById: (elementId: string) => tab.pickerDocument.getElementById(elementId),
+      elementFromPoint: (x: number, y: number) => view.pickerCovered ? null : tab.pickerDocument.elementFromPoint(x, y),
     });
     let doc = makeDocument();
     // The picker's elements belong to the same document as the turns, so they
     // see the binding the page stores there; a reloaded document has none.
     tab.useDocument(() => doc);
     shownIn.set(transcript, () => doc);
-    const makeEditor = () => ({ ownerDocument: doc, get isConnected() { return view.attached; }, get innerText() { return view.prompt; } });
+    // Quill stores one paragraph per line. Chromium renders two breaks between
+    // paragraphs in the editor's innerText, plus a break for an empty paragraph.
+    const makeEditor = () => ({
+      ownerDocument: doc,
+      get isContentEditable() { return !view.editorReadOnly; },
+      parentElement: editorContainer,
+      classList: { contains: (name: string) => name === "ql-editor" },
+      closest(selector: string) {
+        if (!view.withoutComposerOwner && selector.includes("input-area-v2")) return composer;
+        return view.editorHidden && selector.includes("aria-hidden") ? composer : null;
+      },
+      getClientRects: () => [{ width: 200, height: 40 }],
+      get isConnected() { return view.attached; },
+      get childNodes() {
+        return view.prompt.split("\n").map((line, i) => ({
+          nodeName: view.draftLineTags?.[i] ?? "P", nodeType: 1, textContent: line, innerText: line || "\n",
+          childNodes: [line ? { nodeName: "#text", textContent: line } : { nodeName: "BR" }],
+          querySelector: () => null,
+        }));
+      },
+      get childElementCount() { return this.childNodes.length; },
+      get innerText() { return this.childNodes.map(line => line.innerText).join("\n\n"); },
+    });
     let editor = makeEditor();
     reloads.set(tab.id, () => { doc = makeDocument(); editor = makeEditor(); navigation = fakeNavigation(); });
     const evaluate = (read: (node: object, spec: object) => unknown, spec: object) => new Script(`(${read.toString()})(root, spec)`).runInNewContext({
@@ -2528,10 +2610,10 @@ function historyPage(options: HistoryFixture = {}) {
     });
     return { ...tab,
       url: () => options.reportedHref ?? view.href,
-      evaluate<T>(read: (input: never) => T, input?: { action?: string }) {
+      evaluate<T>(read: (input: never) => T, input?: { action?: string }, evaluateOptions?: EvaluateOptions) {
         if (input?.action === "progress") { onProgress?.(); onProgress = undefined; }
         if (input?.action === "reply") { onReply?.(); onReply = undefined; }
-        const snapshot = evaluateInPage(read, view.href, { input, now: page.elapsed, document: doc, address: () => view.href,
+        const snapshot = evaluateInPage(read, view.href, { ...evaluateOptions, input, now: page.elapsed, document: doc, address: () => view.href,
           globals: { Element: FakeElement, crypto, TextEncoder, MutationObserver: TurnObserver, navigation: pageNavigation() } });
         if (input?.action === "progress") { afterProgress?.(); afterProgress = undefined; }
         if (nextDocumentAccount) {
@@ -2580,8 +2662,9 @@ function historyPage(options: HistoryFixture = {}) {
   };
 }
 
-test.each([true, false])("emits only the new turn with its verified chat id (fresh %p)", async fresh => {
-  const page = historyPage({ fresh });
+test.each([true, false])("sends a multiline draft and emits only its new turn with the verified chat id (fresh %p)", async fresh => {
+  const page = historyPage({ fresh, prompt: "First line\n\n  indented line\nLast line" });
+  page.view.withoutComposerOwner = fresh;
   await runPage(page.state);
   const replies = page.trace.frames.filter(frame => frame.startsWith("GEMINATION_REPLY/1 "));
   expect(replies.map(frame => JSON.parse(frame.slice("GEMINATION_REPLY/1 ".length)))).toEqual([
@@ -2608,12 +2691,35 @@ test.each([
   expect(page.trace.opened).toEqual(["tab-1"]);
 });
 
-test("refuses a replaced draft in the prepared fresh editor", async () => {
-  const page = historyPage({ fresh: true });
+test.each([
+  { when: "before the readiness check", ready: false, edited: "First line\n  indented line" },
+  { when: "after the readiness check", ready: true, edited: "First line\n\n indented line" },
+])("refuses whitespace edited in the prepared draft $when", async ({ ready, edited }) => {
+  const page = historyPage({ fresh: true, prompt: "First line\n\n  indented line" });
   await pageScript.runInNewContext(page.state);
   const api = page.state.gemination!;
   await api.prepare();
-  page.view.prompt = "different prompt";
+  if (ready) await expect(api.submit(false)).resolves.toBe(false);
+  page.view.prompt = edited;
+  await expect(api.submit(false)).rejects.toThrow("conversation_mismatch");
+  expect(page.trace.sends).toEqual([]);
+});
+
+test.each([
+  { scenario: "the prepared editor is hidden", change: { editorHidden: true } },
+  { scenario: "the only Send button belongs to another composer", change: { foreignSendButton: true } },
+  { scenario: "the only ungrouped Send moves to another editor", change: { withoutComposerOwner: true, foreignSendButton: true } },
+  { scenario: "a quote visually replaces a blank line", change: { prompt: "A\nB", draftLineTags: ["P", "BLOCKQUOTE"] } },
+  { scenario: "a read-only quote visually replaces a blank line", change: { prompt: "A\nB", draftLineTags: ["P", "BLOCKQUOTE"], editorReadOnly: true } },
+  { scenario: "an unknown block visually replaces a blank line", change: { prompt: "A\nB", draftLineTags: ["P", "OL"] } },
+])("refuses the final click when $scenario", async ({ change }) => {
+  const page = historyPage({ fresh: true, prompt: "A\n\nB" });
+  page.view.withoutComposerOwner = "withoutComposerOwner" in change;
+  await pageScript.runInNewContext(page.state);
+  const api = page.state.gemination!;
+  await api.prepare();
+  expect(await api.submit(false)).toBe(false);
+  Object.assign(page.view, change);
   await expect(api.submit(false)).rejects.toThrow("conversation_mismatch");
   expect(page.trace.sends).toEqual([]);
 });
@@ -2728,7 +2834,7 @@ test("refuses a renamed mode at dispatch after the host rechecks the cooldown", 
 });
 
 type FixtureTab = {
-  evaluate(read: unknown, input?: unknown): unknown;
+  evaluate(read: unknown, input?: unknown, options?: EvaluateOptions): unknown;
   getByRole(...args: unknown[]): { evaluate(read: unknown, spec: unknown): unknown };
   locator(selector: string): unknown;
 };
@@ -2755,10 +2861,10 @@ test("rereads the shared cooldown after the account read of a bound send", async
   const openTab = page.state.openTab as (url: string) => FixtureTab;
   page.state.openTab = (url: string) => {
     const tab = openTab(url);
-    return { ...tab, evaluate(read: unknown, input?: unknown) {
+    return { ...tab, evaluate(read: unknown, input?: unknown, options?: EvaluateOptions) {
       // Another gateway records a cooldown while the page reads the account.
       if (prepared && typeof input === "string") cooldown = true;
-      return tab.evaluate(read, input);
+      return tab.evaluate(read, input, options);
     } };
   };
   await pageScript.runInNewContext(page.state);
@@ -3110,6 +3216,35 @@ test.each(["query and fragment", "a departure and return", "another chat", "anot
   expect(page.thinking.selected[quick.id]).toBe("High");
 });
 
+test.each([
+  { action: "button", change: "reload" },
+  { action: "row", change: "navigate" },
+  { action: "Escape", change: "reload" },
+  { action: "button", change: "switch of account" },
+  { action: "row", change: "switch of account" },
+  { action: "Escape", change: "switch of account" },
+  { action: "button", change: "covering overlay" },
+] as const)("delivers no $action input after a $change of the cleanup document", async ({ action, change }) => {
+  let escapes = 0;
+  let before: number[] | undefined;
+  const page = historyPage({
+    fresh: true, webModel: { ...quick, thinking: "High" },
+    onPickerEscape() { escapes++; },
+    beforeMenuInput(tab, input) {
+      if (tab !== "tab-2" || input !== action || before) return;
+      before = [page.trace.menuClicks, page.thinking.opens, escapes];
+      if (change === "reload") page.reloadDocument(tab);
+      else if (change === "switch of account") page.tabs.get(tab)!.view.email = "second@example.org";
+      else if (change === "covering overlay") page.tabs.get(tab)!.view.pickerCovered = true;
+      else page.tabs.get(tab)!.view.href += "#changed";
+    },
+  });
+  await runPage(page.state);
+  expect(before).toEqual([page.trace.menuClicks, page.thinking.opens, escapes]);
+  expect(page.clickedIn).toEqual(["tab-1", "tab-1"]);
+  expect(page.trace.frames.map(frame => frame.split(" ", 1)[0])).toEqual(["GEMINATION_REPLY/1"]);
+});
+
 // The cleanup tab binds the root document that one read checks for the exact
 // root address, this account and no challenge. A reload right after that read
 // leaves a document without the token, and a query or fragment the address
@@ -3134,8 +3269,8 @@ test.each(["a reload after the read", "a query and fragment before the read"] as
         } };
       },
       // The tab loads another root document right after the first read of its document.
-      evaluate(read: unknown, input?: unknown) {
-        const result = tab.evaluate(read, input);
+      evaluate(read: unknown, input?: unknown, options?: EvaluateOptions) {
+        const result = tab.evaluate(read, input, options);
         if (change === "a reload after the read" && !changed) {
           changed = true;
           page.reloadDocument("tab-2");
@@ -3327,7 +3462,7 @@ test.each(["another prompt", "fixture report", "fixture"])("reads a plain reques
     snapshot: () => ({ tree: "", diff: "" }),
     openTab: () => ({
       url: () => href,
-      evaluate: <T>(read: (input: never) => T, input?: unknown) => evaluateInPage(read, href, { input, chat, address: () => href, send: () => {
+      evaluate: <T>(read: (input: never) => T, input?: unknown, options?: EvaluateOptions) => evaluateInPage(read, href, { ...options, input, chat, address: () => href, send: () => {
         sent = true;
         // Before Gemini mounts the submitted turn, the tab opens another chat
         // on this account, whose turns mount first; the submitted turn never
@@ -3543,8 +3678,8 @@ test.each(["the send's result is lost", "the client cancels before the send's re
   page.state.openTab = (url: string) => {
     const tab = openTab(url);
     if (page.trace.opened.length !== 1) return tab;
-    return { ...tab, evaluate(read: unknown, input?: { action?: string }) {
-      const observed = tab.evaluate(read, input);
+    return { ...tab, evaluate(read: unknown, input?: { action?: string }, options?: EvaluateOptions) {
+      const observed = tab.evaluate(read, input, options);
       if (input?.action !== "send" || !page.trace.sends.length) return observed;
       // Send was clicked; the page never receives the call's result.
       clicked.resolve();
@@ -3694,6 +3829,25 @@ test("reports Google's challenge in the cleanup tab without a restoring click", 
   await expect(page.state.gemination!.finish()).rejects.toThrow("google_sorry");
   expect({ frames: page.trace.frames.map(frame => frame.split(" ", 1)[0]), clickedIn: page.clickedIn, opened: page.trace.opened, closed: page.trace.closed })
     .toEqual({ frames: ["GEMINATION_REPLY/1"], clickedIn: ["tab-1"], opened: ["tab-1", "tab-2"], closed: ["tab-2 " + quick.id, "tab-1 " + quick.id] });
+});
+
+test("stops cleanup after observing a transient challenge while opening thinking levels", async () => {
+  let observed = false;
+  let escapesAfterChallenge = 0;
+  const page = historyPage({ fresh: true, webModel: { ...quick, thinking: "High" },
+    onPickerOpen(tab) {
+      if (tab !== "tab-2" || observed) return;
+      // The challenge appears for the next document read and then disappears.
+      Object.defineProperty(page.tabs.get(tab)!.view, "challenge", { configurable: true, get() {
+        if (observed) return false;
+        observed = true;
+        return true;
+      } });
+    },
+    onPickerEscape() { if (observed) escapesAfterChallenge++; },
+  });
+  await expect(runPage(page.state)).rejects.toThrow("google_sorry");
+  expect({ observed, escapesAfterChallenge, clicks: page.clickedIn }).toEqual({ observed: true, escapesAfterChallenge: 0, clicks: ["tab-1", "tab-1"] });
 });
 
 // The click that puts a preference back checks its document for Google's
@@ -3945,9 +4099,17 @@ test.each([
   expect(page.trace.closed).toEqual(selected ? ["tab-2 " + primary.id, "tab-1 " + primary.id] : ["tab-1 " + primary.id]);
 });
 
+test("refuses an unknown malformed menu item before selecting a named model", async () => {
+  const page = pickerPage({ webModel: quick, extraItem: { id: "unknown_MODE_CATEGORY_PRO", label: "Pro" } });
+  await expect(runPage(page.state)).rejects.toThrow("web_model_mismatch");
+  expect(page.trace.choices).toEqual([]);
+  expect(page.trace.sends).toEqual([]);
+});
+
 // Only the requested mode's thinking levels are read: once after checking it.
 test.each([
   { scenario: "Gemini answers", options: {}, frames: [listedReply("answer", quick, quickLevels), restoredFrame(primary, null)], choices: [quick.id, primary.id], final: primary.id },
+  { scenario: "the menu includes an upgrade offer", options: { extraItem: { id: "upsell_MODE_CATEGORY_PRO", label: "Quick" } }, frames: [listedReply("answer", quick, quickLevels), restoredFrame(primary, null)], choices: [quick.id, primary.id], final: primary.id },
   { scenario: "the reply is empty", options: { answers: [""] }, error: "empty_response", frames: [restoredFrame(primary, null)], choices: [quick.id, primary.id], final: primary.id },
   // The user's own choice wins over the one this request replaced.
   { scenario: "the user checks another model while Gemini replies", options: { userChoice: carbon.id }, frames: [listedReply("answer", quick, quickLevels)], choices: [quick.id], final: carbon.id },
@@ -4168,6 +4330,7 @@ test.each(["Medium", "High"])("restores the thinking level actually displaced by
 test.each([
   { scenario: "not asked to list models", options: {}, menuClicks: 0, frame: 'GEMINATION_REPLY/1 {"text":"answer"}' },
   { scenario: "asked to list models", options: { listModels: true }, menuClicks: 1, frame: listedReply("answer", primary, []) },
+  { scenario: "the menu includes an upgrade offer", options: { listModels: true, extraItem: { id: "upsell_MODE_CATEGORY_PRO", label: "Pro" } }, menuClicks: 1, frame: listedReply("answer", primary, []) },
   // A plain request does not depend on the picker.
   { scenario: "asked to list models without a picker", options: { listModels: true, picker: false }, menuClicks: 0, frame: 'GEMINATION_REPLY/1 {"text":"answer"}' },
 ])("sends a plain request with the model on screen when $scenario", async ({ options, menuClicks, frame }) => {
@@ -4849,7 +5012,7 @@ test("reports Google's refusal when the first tab opens with a challenge after t
 // taken its inventory, so a replacement opened afterwards could escape it.
 test("opens no replacement once cancellation began while the original's progress read was pending", async () => {
   const fixture = resendPage({ answers: [] });
-  const openTab = fixture.state.openTab as (url: string) => { evaluate: (read: unknown, input?: { action?: string }) => unknown };
+  const openTab = fixture.state.openTab as (url: string) => { evaluate: (read: unknown, input?: { action?: string }, options?: EvaluateOptions) => unknown };
   const reading = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
   let holdProgress = false;
@@ -4858,13 +5021,13 @@ test("opens no replacement once cancellation began while the original's progress
     if (fixture.opened.length !== 1) return tab;
     const evaluate = tab.evaluate;
     // The original's progress read arrives only after the test releases it.
-    return { ...tab, evaluate: async (read: unknown, input?: { action?: string }) => {
+    return { ...tab, evaluate: async (read: unknown, input?: { action?: string }, options?: EvaluateOptions) => {
       if (holdProgress && input?.action === "progress") {
         holdProgress = false;
         reading.resolve();
         await release.promise;
       }
-      return evaluate(read, input);
+      return evaluate(read, input, options);
     } };
   };
   await pageScript.runInNewContext(fixture.state);
