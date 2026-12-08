@@ -2543,6 +2543,9 @@ function historyPage(options: HistoryFixture = {}) {
   let onProgress: (() => void) | undefined;
   // Each reply read runs the next of these first.
   const onReplies: (() => void)[] = [];
+  // Each wait for a turn element that is missing runs these first, in order,
+  // as Gemini rendering the conversation meanwhile, until the element is attached.
+  const onTurnWaits: (() => void)[] = [];
   let afterProgress: (() => void) | undefined;
   let leaveOnSend: (() => void) | undefined;
   let beforeMount: (() => void) | undefined;
@@ -2696,20 +2699,32 @@ function historyPage(options: HistoryFixture = {}) {
         return snapshot;
       },
       locator(selector: string) {
+        const attached = (present: () => boolean, what: string) => ({ timeout }: { timeout: number }) => {
+          while (!present() && onTurnWaits.length) onTurnWaits.shift()!();
+          if (present()) return;
+          page.advance(timeout);
+          throw new Error(`timed out waiting for ${what}`);
+        };
+        if (selector === "user-query") return {
+          nth: (index: number) => ({ waitFor: attached(() => transcript.filter(block => block.tag === "user-query").length > index, "the user turn") }),
+        };
         if (selector === "model-response") return {
           count: () => responsesOf(transcript).length,
-          nth: (index: number) => ({ locator: () => ({ waitFor: ({ timeout }: { timeout: number }) => {
-            historyWaits.push(timeout);
-            if (responsesOf(transcript)[index]) return;
-            if (mountAt !== undefined && mountAt - page.elapsed() <= timeout) {
-              page.advance(mountAt - page.elapsed());
-              while (responsesOf(transcript).length <= index) transcript.push(oldResponse());
-              mountAt = undefined;
-              return;
-            }
-            page.advance(timeout);
-            throw new Error("timed out waiting for toolbar");
-          } }) }),
+          nth: (index: number) => ({
+            waitFor: attached(() => responsesOf(transcript).length > index, "the response"),
+            locator: () => ({ waitFor: ({ timeout }: { timeout: number }) => {
+              historyWaits.push(timeout);
+              if (responsesOf(transcript)[index]) return;
+              if (mountAt !== undefined && mountAt - page.elapsed() <= timeout) {
+                page.advance(mountAt - page.elapsed());
+                while (responsesOf(transcript).length <= index) transcript.push(oldResponse());
+                mountAt = undefined;
+                return;
+              }
+              page.advance(timeout);
+              throw new Error("timed out waiting for toolbar");
+            } }),
+          }),
         };
         return tab.locator(selector);
       },
@@ -2732,6 +2747,7 @@ function historyPage(options: HistoryFixture = {}) {
     duringProgress(action: () => void) { onProgress = action; },
     afterProgress(action: () => void) { afterProgress = action; },
     duringReply(action: () => void) { onReplies.push(action); },
+    duringTurnWait(action: () => void) { onTurnWaits.push(action); },
     navigateAfterAccountCheck(account: string) { nextDocumentAccount = account; },
     // The tab loads another document, which carries none of the page's bindings.
     reloadDocument(id = "tab-1") { reloads.get(id)!(); },
@@ -3670,8 +3686,9 @@ test.each([
     .toEqual({ frames: [], sends: 1, mismatch: { step: "read_reply", check } });
 });
 
-// A read between the two renderings finds no whole turn. It is read again,
-// within the reply deadline and without another send.
+// A read between the two renderings finds no whole turn. The page waits for
+// the turn and its response to be attached again and reads again, within the
+// reply deadline and without another send.
 test("re-reads a fresh tool request's reply while Gemini renders its conversation again", async () => {
   const page = historyPage({ fresh: true, prompt: toolPrompt, turnNonce: toolNonce });
   page.view.answered = false;
@@ -3680,8 +3697,8 @@ test("re-reads a fresh tool request's reply while Gemini renders its conversatio
   page.transcript.push(element("div", "new answer"));
   page.view.href = savedRoot + "/" + savedId;
   page.duringReply(() => { page.transcript.splice(0); });
-  page.duringReply(() => { page.transcript.push(userTurn(toolPrompt)); });
-  page.duringReply(() => { page.transcript.push(element("div", "new answer")); });
+  page.duringTurnWait(() => { page.transcript.push(userTurn(toolPrompt)); });
+  page.duringTurnWait(() => { page.transcript.push(element("div", "new answer")); });
   await page.state.gemination!.finish();
   expect({ replies: replies(page), sends: page.trace.sends.length })
     .toEqual({ replies: [{ text: "new answer", conversation: { id: savedId, turns: 1 } }], sends: 1 });
