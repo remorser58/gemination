@@ -2431,6 +2431,9 @@ type HistoryFixture = {
   readonly staleDraft?: string;
   // What one keyboard.insertText leaves in the composer, when the editor changes it.
   readonly insertedText?: (text: string) => string;
+  // What Aside returns for the page's composer read right after entry, in
+  // place of the page's own answer.
+  readonly enteredRead?: () => unknown;
   // false: the document has no Navigation API.
   readonly navigation?: false;
   // Chat links the document shows, such as Gemini's saved-chat sidebar.
@@ -2707,7 +2710,9 @@ function historyPage(options: HistoryFixture = {}) {
         };
         return tab.locator(selector);
       },
-      getByRole: () => ({ ...role, evaluate,
+      getByRole: () => ({ ...role,
+        evaluate: (read: (node: object, spec: object) => unknown, spec: { action?: string }) =>
+          spec.action === "entered" && options.enteredRead ? options.enteredRead() : evaluate(read, spec),
         fill(value: string) {
           const step = value ? options.twoStepFill : undefined;
           const typed = value.slice(0, -1);
@@ -2792,6 +2797,20 @@ test("sends an unbound request's multiline prompt once the composer holds it", a
   const page = historyPage({ fresh: true, includeConversation: false, prompt: shortMultiline });
   await runPage(page.state);
   expect({ draft: page.view.prompt, sends: page.trace.sends }).toEqual({ draft: shortMultiline, sends: [primary.id] });
+});
+
+// The composer check is a page read like the others: Aside's script refusal
+// and its timeouts keep their reasons, and only a true answer passes.
+test.each([
+  { failure: "Aside refuses page scripts", enteredRead: () => Promise.reject(new Error(scriptRefusals["2.26.1208"])), reason: "aside_scripts_blocked" },
+  { failure: "Aside's read times out", enteredRead: () => Promise.reject(new Error("Timeout 5000ms exceeded.")), reason: "browser_timeout" },
+  { failure: "the read answers something other than true", enteredRead: () => ({ href: savedRoot }), reason: "The composer does not hold the entered prompt" },
+].flatMap(entry => [true, false].map(bound => ({ ...entry, bound }))))("stops at fill_prompt with $reason when $failure (bound $bound)", async ({ enteredRead, reason, bound }) => {
+  const page = historyPage({ fresh: true, includeConversation: bound, enteredRead });
+  await pageScript.runInNewContext(page.state);
+  const api = page.state.gemination!;
+  await expect(api.prepare()).rejects.toThrow(reason);
+  expect({ step: api.step, sends: page.trace.sends }).toEqual({ step: "fill_prompt", sends: [] });
 });
 
 test.each([
