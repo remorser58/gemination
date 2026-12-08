@@ -1683,9 +1683,11 @@ async function prepareDraft(editor) {
   } else {
     await enterPrompt(editor, tab, actionDeadline);
     // An unbound request has no other draft check before Send, and a mismatch
-    // found here is reported with the step that entered the text.
-    if (!request.dedicatedProfile && !await withinDeadline(() => editor.evaluate(inspectTurn, { action: "entered", prompt: request.prompt }), actionDeadline)) {
-      throw new Error("The composer does not hold the entered prompt");
+    // found here is reported with the step that entered the text. Like every
+    // page read, Aside's script refusal and timeouts keep their own reasons.
+    if (!request.dedicatedProfile) {
+      const entered = await beforeDeadline(() => evaluateBeforeDeadline(() => editor.evaluate(inspectTurn, { action: "entered", prompt: request.prompt })));
+      if (entered !== true) throw new Error("The composer does not hold the entered prompt");
     }
   }
   step = "verify_account_after_fill";
