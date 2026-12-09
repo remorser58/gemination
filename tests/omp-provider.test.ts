@@ -1,5 +1,6 @@
 import { YAML } from "bun";
 import { describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,6 +9,7 @@ const baseUrl = "http://127.0.0.1:8042/v1";
 const competingUrl = "http://127.0.0.1:8043/v1";
 const fixtureKey = "test-key-do-not-store";
 const extensionPath = join("extensions", "gemination-provider.js");
+const memoryExtensionPath = join("extensions", "gemination-memory.js");
 const previousWriteTime = new Date("2020-01-01T00:00:00Z");
 const gemination = {
   baseUrl,
@@ -91,6 +93,7 @@ describe("OMP provider registration", () => {
       expect(result.exitCode, result.stderr.toString()).toBe(0);
       expect(result.stdout.toString().trimEnd()).toBe(path);
       expect(existsSync(path)).toBe(true);
+      expect(existsSync(join(root, ...agent, memoryExtensionPath))).toBe(true);
       expect(existsSync(join(root, ...agent, "models.yml"))).toBe(false);
     });
   });
@@ -176,6 +179,58 @@ describe("OMP provider registration", () => {
     });
   });
 
+  test("adds memory beside a hash-proven v0.5 provider without rewriting the provider", () => {
+    withOmpConfig((root) => {
+      const path = register(root);
+      const legacy = readFileSync(path);
+      // Calculated from the original v0.5 generator at a4b4a444c5c28a223311dc42b3c8678af06f8e85.
+      expect(createHash("sha256").update(legacy).digest("hex")).toBe("512792115bd17c0a19554eeda9f9907d210a5f792418941da2adac04cbb5bb92");
+      rmSync(join(root, memoryExtensionPath));
+      utimesSync(path, previousWriteTime, previousWriteTime);
+      const before = statSync(path);
+
+      expect(register(root)).toBe(path);
+      expect(readFileSync(path)).toEqual(legacy);
+      expect(statSync(path).ino).toBe(before.ino);
+      expect(statSync(path).mtimeMs).toBe(before.mtimeMs);
+      const memoryPath = join(root, memoryExtensionPath);
+      expect(existsSync(memoryPath)).toBe(true);
+      expect(readFileSync(memoryPath, "utf8")).not.toContain("registerProvider");
+      expect(readFileSync(memoryPath, "utf8")).not.toContain(fixtureKey);
+      utimesSync(memoryPath, previousWriteTime, previousWriteTime);
+      expect(register(root)).toBe(path);
+      expect(statSync(memoryPath).mtimeMs).toBe(previousWriteTime.getTime());
+    });
+  });
+
+  test("a managed marker cannot authorize replacing a user-edited provider", () => {
+    withOmpConfig((root) => {
+      const path = register(root);
+      rmSync(join(root, memoryExtensionPath));
+      const edited = readFileSync(path, "utf8") + "\n// user's local adjustment\n";
+      writeFileSync(path, edited);
+
+      expect(() => register(root)).toThrow(extensionPath);
+      expect(readFileSync(path, "utf8")).toBe(edited);
+      expect(existsSync(join(root, memoryExtensionPath))).toBe(false);
+    });
+  });
+
+  test.each(["pre-existing", "concurrent"])("preserves an unrecognized %s memory companion", (when) => {
+    withOmpConfig((root) => {
+      const path = join(root, memoryExtensionPath);
+      const source = "// managed-by: gemination provider omp memory v1\nexport default function mine() {}\n";
+      mkdirSync(join(root, "extensions"));
+      if (when === "pre-existing") writeFileSync(path, source);
+      const result = when === "pre-existing" ? spawnRegistrar(root) : registerWithPublishHook(root, `
+        if (target.endsWith("gemination-memory.js")) original.writeFileSync(target, ${JSON.stringify(source)}, { flag: "wx" });
+      `);
+      expect(result.exitCode).toBe(1);
+      expect(readFileSync(path, "utf8")).toBe(source);
+      if (when === "pre-existing") expect(existsSync(join(root, extensionPath))).toBe(false);
+    });
+  });
+
   test.each(["set", "unset"])("discovers the live catalog only when the client API key is set (%s)", (key) => {
     withOmpConfig((root) => {
       const code = `
@@ -226,6 +281,9 @@ describe("OMP provider registration", () => {
       expect(readFileSync(path, "utf8")).toBe(source);
       expect(statSync(path).mtimeMs).toBe(previousWriteTime.getTime());
       expect(existsSync(join(root, extensionPath))).toBe(false);
+      const companion = readFileSync(join(root, memoryExtensionPath), "utf8");
+      expect(companion).toContain(baseUrl);
+      expect(companion).not.toContain("registerProvider");
       if (filename === "models.json") expect(existsSync(join(root, "models.yml"))).toBe(false);
     });
   });
