@@ -216,7 +216,13 @@ func memoryValidatePointer(p memoryPointer, checkpoint memoryCheckpoint) error {
 }
 
 // The configured state directory may have ordinary parent permissions; every
-// memory-owned directory/file is private and every path component rejects links.
+// memory-owned directory/file is private. Only Darwin's fixed root aliases may
+// be followed, after validating their exact target and its full parent chain.
+func memoryDarwinSystemAlias(path, target string) bool {
+	return (path == "/var" || path == "/tmp") &&
+		(target == "private"+path || target == "/private"+path)
+}
+
 func memoryRejectSymlinks(path string) error {
 	full, err := filepath.Abs(path)
 	if err != nil {
@@ -237,7 +243,20 @@ func memoryRejectSymlinks(path string) error {
 			return err
 		}
 		if info.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("%w: linked path", errMemoryUnavailable)
+			if runtime.GOOS != "darwin" {
+				return fmt.Errorf("%w: linked path", errMemoryUnavailable)
+			}
+			target, err := os.Readlink(current)
+			if err != nil || !memoryDarwinSystemAlias(current, target) {
+				return fmt.Errorf("%w: linked path", errMemoryUnavailable)
+			}
+			current = "/private" + current
+			if err := memoryRejectSymlinks(current); err != nil {
+				return err
+			}
+			if targetInfo, err := os.Lstat(current); err != nil || !targetInfo.IsDir() {
+				return fmt.Errorf("%w: invalid system alias target", errMemoryUnavailable)
+			}
 		}
 	}
 	return nil
