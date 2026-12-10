@@ -1183,9 +1183,11 @@ function inspectTurn(root, spec) {
   // elements, `br` and Gemini's one-element-per-line rendering break lines.
   // Screen-reader labels (clipped to one pixel or classed for screen readers),
   // control icons and text that is not displayed or not visible do not count.
+  // aria-hidden only hides text from screen readers: Gemini marks the displayed
+  // question lines with it and repeats them in its screen-reader label.
   function shownText(node, shown = true) {
     if (node.nodeType === Node.TEXT_NODE) return shown ? node.textContent || "" : "";
-    if (node.nodeType !== 1 || node.matches('button,script,style,mat-icon,[aria-hidden="true"],.cdk-visually-hidden,[class*="screen-reader"]')) return "";
+    if (node.nodeType !== 1 || node.matches('button,script,style,mat-icon,.cdk-visually-hidden,[class*="screen-reader"]')) return "";
     const style = getComputedStyle(node);
     if (style.display === "none") return "";
     const boxes = Array.from(node.getClientRects());

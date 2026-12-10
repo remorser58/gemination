@@ -258,10 +258,14 @@ export async function runDriver(request: z.infer<typeof requestSchema>, upstream
   let failure: unknown;
   try {
     await session.connect(options);
+    // Aside refuses a whole cell whose source contains `import(` or `require(`,
+    // even inside a string literal, so prompts quoting code would never send.
+    // Every `(` in JSON text lies inside a string, where `\u0028` is the same
+    // character to both JSON.parse and the page.
     const input = JSON.stringify({
       email: session.email, dedicatedProfile: session.dedicatedProfile, prompt, turnNonce: request.turnNonce, allowResend, minSendIntervalMs, webModel, listModels,
       defaultModeId, continuation, includeConversation, driverDeadline,
-    });
+    }).replaceAll("(", "\\u0028");
     pageStarted = true;
     // Only data serialized by JSON.stringify is inserted in the program's input declaration.
     if (!(await send("const request = " + input + ";\n" + pageProgram + "\n"))) {

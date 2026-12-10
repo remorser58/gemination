@@ -4353,10 +4353,21 @@ test("opens no cleanup tab when the failed request's chat already shows Google's
     .toEqual({ frames: [], clickedIn: ["tab-1"], opened: ["tab-1"], closed: ["tab-1 " + quick.id] });
 });
 
+// Gemini's current user turn: the screen-reader label repeats the question
+// clipped to nothing, and the displayed lines are aria-hidden.
+const ariaHiddenTurn = (label: string, shown: string) => new FakeElement("user-query", {}, [
+  new FakeElement("div", { class: "query-text" }, [
+    new FakeElement("h5", { class: "cdk-visually-hidden screen-reader-user-query-label" }, ["You said " + label]),
+    new FakeElement("p", { class: "query-text-line", "aria-hidden": "true" }, [element("span", shown)]),
+  ]),
+]);
+
 // The displayed prompt is laid out as a browser shows it: block-level elements,
 // line breaks and Gemini's per-line elements separate words; hidden text and
-// screen-reader labels do not count.
+// screen-reader labels do not count. aria-hidden text is still displayed.
 test.each<{ scenario: string; prompt: string; turn: FakeElement; observed: string | string[] }>([
+  { scenario: "aria-hidden question lines beside the screen-reader copy", prompt: "fixture", turn: ariaHiddenTurn("fixture", "fixture"), observed: ["shown answer"] },
+  { scenario: "aria-hidden question lines showing other text", prompt: "fixture", turn: ariaHiddenTurn("fixture", "fixture report"), observed: "conversation_mismatch" },
   { scenario: "a prompt whose words run together on screen", prompt: "now here", turn: userTurn("nowhere"), observed: "conversation_mismatch" },
   { scenario: "one line element per prompt line", prompt: "line1\nline2", turn: labelledTurn("line1\nline2"), observed: ["shown answer"] },
   {
@@ -6029,6 +6040,37 @@ test("passes the requested web model to the page and reports the modes its picke
     expect({ ...result, raw: JSON.parse(result.raw) }).toEqual({
       raw: { text: JSON.stringify([{ ...quick, thinking: "High" }, true]), sends: 1, lastSendAgeMs: expect.any(Number), models: [primary, { ...quick, thinking: ["Low", "High"] }] },
       error: "navigations=1", code: 0,
+    });
+  } finally {
+    await removeMockCliDir(dir);
+  }
+});
+
+// Aside refuses a cell whose source holds `import(` or `require(` after a
+// non-word character, string literals included. The page program has neither,
+// and a prompt that quotes code reaches the page unchanged.
+test("sends a prompt quoting import( and require( past Aside's module filter unchanged", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "gemination-aside-test-"));
+  try {
+    const aside = await makeMockAside(dir, `(() => {
+      let data;
+      return (code, profile, call) => {
+        const text = (value) => ({ content: [{ type: "text", text: value }] });
+        if (/(?<!\\w)(?:import|require) *\\(/.test(code)) {
+          return { content: [{ type: "text", text: "Error: Error: Error: External modules are not available in the REPL: no import or require." }], isError: true };
+        }
+        if (call === 0) {
+          data = JSON.parse(code.split("\\n", 1)[0].slice("const request = ".length, -1));
+          return text("GEMINATION_SUBMIT/1 1");
+        }
+        if (call === 1) return text("GEMINATION_SUBMIT/1 1");
+        return text("GEMINATION_REPLY/1 " + JSON.stringify({ text: data.prompt }));
+      };
+    })()`);
+    const prompt = 'Explain (await import("./x.js")), require ("y") and a literal \\( here.';
+    const result = await runDriver(aside, prompt);
+    expect({ ...result, raw: JSON.parse(result.raw) }).toEqual({
+      raw: { text: prompt, sends: 1, lastSendAgeMs: expect.any(Number) }, error: "navigations=1", code: 0,
     });
   } finally {
     await removeMockCliDir(dir);
