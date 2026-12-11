@@ -14,8 +14,10 @@ import (
 // when it fails a turn. A reply that is exactly one of them carries no tool
 // call, so the client can send the same request again.
 var geminiErrorReplies = map[string]bool{
-	"I encountered an error doing what you asked. Could you try again?": true,
-	"Sorry, something went wrong. Please try your request again.":       true,
+	"I encountered an error doing what you asked. Could you try again?":                           true,
+	"Sorry, something went wrong. Please try your request again.":                                 true,
+	"I seem to be encountering an error. Can I try something else for you?":                       true,
+	"I'm having a hard time fulfilling your request. Can I help you with something else instead?": true,
 }
 
 type gateway struct {

@@ -78,9 +78,13 @@ func TestChatRequiresBearerAndReturnsText(t *testing.T) {
 }
 
 // Gemini Web shows these sentences in place of an answer when it fails a turn.
+// Signed-in accounts whose turns failed answered a one-word prompt with the
+// last two.
 var geminiErrorSentences = []string{
 	"I encountered an error doing what you asked. Could you try again?",
 	"Sorry, something went wrong. Please try your request again.",
+	"I seem to be encountering an error. Can I try something else for you?",
+	"I'm having a hard time fulfilling your request. Can I help you with something else instead?",
 }
 
 func TestGeminiErrorSentenceIsARetryableUpstreamError(t *testing.T) {
@@ -95,14 +99,20 @@ func TestGeminiErrorSentenceIsARetryableUpstreamError(t *testing.T) {
 		}
 	}
 
-	tests := []struct {
+	// Only a reply that is wholly one sentence is an error: an answer that
+	// goes on after it or quotes it is an answer.
+	type answer struct {
 		name, reply, tools string
 		calls              int
-	}{
-		{"longer reply", geminiErrorSentences[1] + " Here is the answer anyway.", "", 0},
-		{"quoted sentence", "Gemini sometimes says \"" + geminiErrorSentences[0] + "\"", "", 0},
-		{"sentence with a tool call", geminiErrorSentences[0] + "\n\n" + boundCall("lookup", `{"query":"rain"}`), lookupDefinition, 1},
 	}
+	var tests []answer
+	for _, sentence := range geminiErrorSentences {
+		tests = append(tests,
+			answer{"longer reply: " + sentence, sentence + " Here is the answer anyway.", "", 0},
+			answer{"answer on the next line: " + sentence, sentence + "\n\nOK", "", 0},
+			answer{"quoted sentence: " + sentence, "Gemini sometimes says \"" + sentence + "\"", "", 0})
+	}
+	tests = append(tests, answer{"sentence with a tool call", geminiErrorSentences[0] + "\n\n" + boundCall("lookup", `{"query":"rain"}`), lookupDefinition, 1})
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			g := startTestGateway(t, driverPlan{Reply: test.reply})
