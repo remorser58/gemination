@@ -12,6 +12,8 @@ export interface FakeHostPlan {
   readonly noise?: boolean;
   /** Addresses the page moves to after the commit (url events, no commit): its own changes or navigations it starts. */
   readonly after?: readonly string[];
+  /** Reports the goto's commit without its url, which ABHost's events.md always includes. */
+  readonly bareCommit?: boolean;
   /** The wrapper's answer to every eval, or an ABHost error kind and message. */
   readonly eval?: { readonly ok: unknown } | { readonly error: { readonly kind: string; readonly message: string } };
 }
@@ -77,7 +79,7 @@ export function makeFakeAbHost(dir: string, plan: FakeHostPlan = {}): { readonly
         block.url = plan.commit ?? fields.url;
         if (plan.noise) push(block, { type: "console", level: "log", text: "x", url: null, line: 0 });
         push(block, { type: "url", url: block.url });
-        push(block, { type: "committed", url: block.url });
+        push(block, plan.bareCommit ? { type: "committed" } : { type: "committed", url: block.url });
         for (const url of plan.after ?? []) push(block, { type: "url", url });
       } else if (op === "events") {
         if (block.waiter) send({ id: block.waiter.id, browser: { ok: { events: [], next: seq + 1, dropped: 0 } } });

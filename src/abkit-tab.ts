@@ -77,7 +77,9 @@ export class AbkitTab implements LocatorTab {
   // redirect before it commits. As in ChromiumTab, the address and Google's
   // refusal follow committed documents, and a url event moves the address
   // only within the committed document's origin: another origin is always
-  // another document, which commits before it counts.
+  // another document, which commits before it counts. A commit always names
+  // its document (events.md); one that does not cannot show whether Google
+  // refused, so the tab ends.
   private absorb(events: Reported) {
     for (const event of events) {
       if (event.seq <= this.seen) continue;
@@ -85,12 +87,14 @@ export class AbkitTab implements LocatorTab {
       const href = typeof event.url === "string" ? event.url : undefined;
       const origin = href === undefined ? undefined : URL.parse(href)?.origin;
       if (event.type === "committed") {
-        this.lastCommit = event.seq;
-        if (href !== undefined) {
-          this.address = href;
-          this.origin = origin;
-          observeRefusal(this.account, href);
+        if (href === undefined || origin === undefined) {
+          this.gone = true;
+          throw new BrowserDriverError("browser_session_failed");
         }
+        this.lastCommit = event.seq;
+        this.address = href;
+        this.origin = origin;
+        observeRefusal(this.account, href);
       } else if (event.type === "url" && href !== undefined && origin !== undefined && origin === this.origin) this.address = href;
       else if (event.type === "failed") this.lastFailure = event.seq;
     }

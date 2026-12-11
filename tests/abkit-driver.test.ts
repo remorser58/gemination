@@ -115,6 +115,17 @@ test.each([
   });
 });
 
+// A commit always names its document; one that does not cannot show whether
+// Google refused, so the tab ends instead of keeping the old address.
+test("an ABKit commit that names no document ends the tab", async () => {
+  await withTab({ commit: "https://www.google.com/sorry/index", bareCommit: true }, async (tab, refusal) => {
+    expect(await failure(tab.navigate("https://gemini.google.com/app"))).toMatchObject({ message: "browser_session_failed" });
+    expect(await failure(tab.navigate("https://gemini.google.com/app"))).toMatchObject({ message: "browser_session_failed" });
+    expect(tab.url()).toBe("about:blank");
+    expect(refusal).toEqual({});
+  });
+});
+
 test("an event the tab does not read cannot hide Google's refusal in the same batch", async () => {
   await withTab({ commit: "https://www.google.com/sorry/index", noise: true }, async (tab, refusal) => {
     expect(await failure(tab.navigate("https://gemini.google.com/app"))).toMatchObject({ message: "google_sorry", exitCode: 75 });
