@@ -202,6 +202,10 @@ func TestAPromptTheDriverResentIsNotSentAgainAfterAGeminiErrorSentence(t *testin
 // client is never invited to send that request again; the other sentences
 // still are.
 func TestADeclineSentenceIsNotSentAgain(t *testing.T) {
+	// A first error turn below the limit is the one that may invite a resend.
+	t.Setenv(errorReplyLimitEnv, "2")
+	t.Setenv(errorReplyRetryDelayEnv, "0s")
+	t.Setenv(errorReplyCooldownEnv, "15m")
 	for _, test := range []struct{ sentence, shouldRetry string }{
 		{geminiErrorSentences[2], ""},
 		{geminiErrorSentences[3], "false"},
@@ -210,6 +214,21 @@ func TestADeclineSentenceIsNotSentAgain(t *testing.T) {
 		response, body := g.chat(t, validChat)
 		assertAPIError(t, response, body, http.StatusBadGateway, "gemini_error_reply")
 		assertRetryHeaders(t, response, "", test.shouldRetry)
+	}
+
+	// The decline still counts as an error turn: a second one in a row starts
+	// the cooldown.
+	g := launchTestGateway(t, driverPlan{Reply: geminiErrorSentences[3]}, newTestClock().now)
+	for range 2 {
+		response, body := g.chat(t, validChat)
+		assertAPIError(t, response, body, http.StatusBadGateway, "gemini_error_reply")
+		assertRetryHeaders(t, response, "", "false")
+	}
+	response, body := g.chat(t, validChat)
+	assertAPIError(t, response, body, http.StatusTooManyRequests, "gemini_error_cooldown")
+	assertRetryHeaders(t, response, "900", "false")
+	if runs := g.runs(t); runs != 2 {
+		t.Fatalf("3 requests ran the driver %d times, want 2", runs)
 	}
 }
 

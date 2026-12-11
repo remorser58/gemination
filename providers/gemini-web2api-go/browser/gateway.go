@@ -286,7 +286,11 @@ func (g *gateway) completeRequest(w http.ResponseWriter, r *http.Request, reques
 			g.errorCooldownUntil = g.lastErrorReply.Add(g.policy.cooldown)
 			final = true
 		}
-		failTurnResponse(w, sse, final, &apiError{http.StatusBadGateway, "upstream_error", "gemini_error_reply", "Gemini Web answered with its own error message. Send the request again."})
+		message := "Gemini Web answered with its own error message. Send the request again."
+		if final {
+			message = "Gemini Web answered with its own error message. Do not send this request again automatically."
+		}
+		failTurnResponse(w, sse, final, &apiError{http.StatusBadGateway, "upstream_error", "gemini_error_reply", message})
 		return
 	}
 	// Gemini answered, so earlier error turns are no longer consecutive.
