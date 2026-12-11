@@ -11,13 +11,15 @@ import (
 )
 
 // geminiErrorReplies are the sentences Gemini Web shows in place of an answer
-// when it fails a turn. A reply that is exactly one of them carries no tool
-// call, so the client can send the same request again.
+// when it fails a turn, each with whether the client may send the same request
+// again. A reply that is exactly one of them carries no tool call. Gemini also
+// declines some requests with the "hard time" sentence, so that request is
+// never sent again.
 var geminiErrorReplies = map[string]bool{
 	"I encountered an error doing what you asked. Could you try again?":                           true,
 	"Sorry, something went wrong. Please try your request again.":                                 true,
 	"I seem to be encountering an error. Can I try something else for you?":                       true,
-	"I'm having a hard time fulfilling your request. Can I help you with something else instead?": true,
+	"I'm having a hard time fulfilling your request. Can I help you with something else instead?": false,
 }
 
 type gateway struct {
@@ -272,11 +274,12 @@ func (g *gateway) completeRequest(w http.ResponseWriter, r *http.Request, reques
 	if reply.models != nil {
 		g.rememberWebModels(reply.models)
 	}
-	if geminiErrorReplies[strings.TrimSpace(reply.text)] {
+	if resendable, failed := geminiErrorReplies[strings.TrimSpace(reply.text)]; failed {
 		g.errorReplies++
 		g.lastErrorReply = g.now()
-		// A prompt the driver already resent may not be sent a third time.
-		final := reply.sends > 1
+		// A prompt the driver already resent may not be sent a third time, nor
+		// one Gemini may have declined.
+		final := reply.sends > 1 || !resendable
 		// Only the first error turns may be sent again; the last one starts the cooldown.
 		if g.errorReplies >= g.policy.limit {
 			g.errorReplies = 0

@@ -198,6 +198,21 @@ func TestAPromptTheDriverResentIsNotSentAgainAfterAGeminiErrorSentence(t *testin
 	assertRetryHeaders(t, response, "", "false")
 }
 
+// Gemini also declines some requests with its "hard time" sentence, so the
+// client is never invited to send that request again; the other sentences
+// still are.
+func TestADeclineSentenceIsNotSentAgain(t *testing.T) {
+	for _, test := range []struct{ sentence, shouldRetry string }{
+		{geminiErrorSentences[2], ""},
+		{geminiErrorSentences[3], "false"},
+	} {
+		g := startTestGateway(t, driverPlan{Reply: test.sentence})
+		response, body := g.chat(t, validChat)
+		assertAPIError(t, response, body, http.StatusBadGateway, "gemini_error_reply")
+		assertRetryHeaders(t, response, "", test.shouldRetry)
+	}
+}
+
 func TestGeminiErrorRepliesAreSpacedOutAndCapped(t *testing.T) {
 	const delay = 300 * time.Millisecond
 	t.Setenv(errorReplyRetryDelayEnv, delay.String())

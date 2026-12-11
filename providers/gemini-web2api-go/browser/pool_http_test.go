@@ -158,6 +158,8 @@ func TestPoolObservedErrorDoesNotFailover(t *testing.T) {
 // A member whose turn Gemini ended with an error sentence waits before its
 // next send, so a new turn goes to another member.
 func TestPoolStepsAroundAMemberThatAnsweredWithAGeminiErrorSentence(t *testing.T) {
+	// The member is skipped only while its retry delay runs.
+	t.Setenv(errorReplyRetryDelayEnv, "1m")
 	for _, sentence := range geminiErrorSentences {
 		t.Run(sentence, func(t *testing.T) {
 			p := startFixturePool(t, driverPlan{Reply: sentence}, driverPlan{Reply: "available"}, 1)
