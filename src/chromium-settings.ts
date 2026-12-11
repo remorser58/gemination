@@ -109,6 +109,9 @@ export function egoUserDataDir(platform: string = process.platform): string | un
 export function browserKind(options: BrowserOptions) {
   const value = options.browser ?? process.env.GEMINATION_BROWSER;
   if (value === undefined) return undefined;
+  if (value === "abkit") {
+    throw new ProviderError("ABKit serves only 'provider serve' and 'provider login'. Studio and account windows open a Chromium-family browser: unset GEMINATION_BROWSER for them or choose " + family.options.join(", ") + ".");
+  }
   const parsed = family.safeParse(value);
   if (!parsed.success) throw new ProviderError(`--browser / GEMINATION_BROWSER: choose ${family.options.join(", ")}.`);
   if (parsed.data === "ego-lite" && process.platform !== "darwin" && process.platform !== "win32") {

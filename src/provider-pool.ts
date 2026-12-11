@@ -182,7 +182,19 @@ export function prepareProviderPool(
   // Resolved directories: Chromium profiles and ABKit data dirs never overlap,
   // and ABKit members share a data dir only as equals.
   const directories: { readonly identity: string; readonly abkit: boolean }[] = [];
+  // Every ABKit member owns its profile, enabled or not: a login selects only
+  // its own member and must not open another member's folder. A profile is a
+  // folder of its data dir, so names compare as the file system compares them.
+  const defaultDataDir = join(configDir, "provider", "pools", config.id, "abkit-data");
   const abkitProfiles = new Set<string>();
+  for (const account of config.accounts) {
+    if (!("browser" in account) || account.browser !== "abkit") continue;
+    let profile: string;
+    try { profile = profileIdentity(join(profileIdentity(resolve(account.dataDir ?? defaultDataDir)), account.profile ?? account.id)); }
+    catch { throw new ProviderError(`Pool account ${account.id}: cannot resolve the dedicated profile directory.`); }
+    if (abkitProfiles.has(profile)) throw new ProviderError(distinctAbkitProfiles);
+    abkitProfiles.add(profile);
+  }
   const claimDirectory = (id: string, path: string, abkit: boolean) => {
     let identity: string;
     try { identity = profileIdentity(path); }
@@ -202,11 +214,8 @@ export function prepareProviderPool(
     if ("browser" in account && account.browser === "abkit") {
       const binary = findAbkitHost(account.executable, environment);
       if (!binary) throw new ProviderError(`Pool account ${account.id}: install ABKit (https://stencil.so/abkit.sh) or set executable to its ABHost.`);
-      const abkit: AbkitTarget = { executable: resolve(binary), dataDir: resolve(account.dataDir ?? join(configDir, "provider", "pools", config.id, "abkit-data")), profile: account.profile ?? account.id };
-      // A profile is a folder of the data dir, so names compare as its file system compares them.
-      const profile = profileIdentity(join(claimDirectory(account.id, abkit.dataDir, true), abkit.profile));
-      if (abkitProfiles.has(profile)) throw new ProviderError(distinctAbkitProfiles);
-      abkitProfiles.add(profile);
+      const abkit: AbkitTarget = { executable: resolve(binary), dataDir: resolve(account.dataDir ?? defaultDataDir), profile: account.profile ?? account.id };
+      claimDirectory(account.id, abkit.dataDir, true);
       return { id: account.id, driverPath: join(import.meta.dir, "abkit-driver.ts"), abkit, binding: {
         ...base, GEMINATION_BROWSER: "abkit", GEMINATION_ABKIT_BIN: abkit.executable, GEMINATION_ABKIT_DATA_DIR: abkit.dataDir,
         GEMINATION_ABKIT_PROFILE: abkit.profile, ...(unsafeProfileLocation() ? { GEMINATION_ALLOW_UNSAFE_PROFILE_LOCATION: "1" } : {}),

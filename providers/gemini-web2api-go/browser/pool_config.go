@@ -185,8 +185,10 @@ func bindingStateScope(account string, get func(string) string, egress string) s
 		canonicalBindingPath(get("GEMINATION_ASIDE_BIN")), get("GEMINATION_ASIDE_MODE_ID"),
 		egress, get("GEMINATION_BROWSER_PROXY_USERNAME"), get("GEMINATION_BROWSER_PROXY_PASSWORD")}
 	// Only an ABKit binding adds its host, so other bindings keep their scope.
+	// The path as configured, not where its link leads: an ABKit update moves
+	// the link to a new version folder and keeps the data format.
 	if get("GEMINATION_BROWSER") == "abkit" {
-		values = append(values, canonicalBindingPath(get("GEMINATION_ABKIT_BIN")))
+		values = append(values, filepath.Clean(get("GEMINATION_ABKIT_BIN")))
 	}
 	data, _ := json.Marshal(values)
 	sum := sha256.Sum256(data)

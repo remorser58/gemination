@@ -5,7 +5,9 @@ import { needsLogin, observeRefusal, pageValue, throwOnRefusal, type BrowserAcco
 import { BrowserDriverError } from "./page-driver.ts";
 
 const opened = z.object({ block: z.number().int().positive() });
-const reported = z.object({ events: z.array(z.object({ seq: z.number().int(), type: z.string(), url: z.string().optional() })) });
+// Only navigation events are read; any other event, whatever its fields,
+// cannot end the follower or hide a refusal in the same batch.
+const reported = z.object({ events: z.array(z.object({ seq: z.number().int(), type: z.string(), url: z.unknown() })) });
 const evaluation = z.object({ value: z.unknown() });
 type Reported = z.infer<typeof reported>["events"];
 
@@ -68,18 +70,21 @@ export class AbkitTab implements LocatorTab {
     }
   }
 
-  // A url event can name a navigation's target before it commits; both kinds
-  // latch Google's refusal, as a redirect there is refused either way.
+  // url events follow the page's address, including a same-document change
+  // such as a chat's new ID; they also name a navigation's target and each
+  // redirect before it commits. As in ChromiumTab, only a document the tab
+  // commits latches Google's refusal: another origin is always another
+  // document, so a same-document change cannot reach either refusal.
   private absorb(events: Reported) {
     for (const event of events) {
       if (event.seq <= this.seen) continue;
       this.seen = event.seq;
-      if (event.url !== undefined && (event.type === "url" || event.type === "committed")) {
-        this.address = event.url;
-        observeRefusal(this.account, event.url);
-      }
-      if (event.type === "committed") this.lastCommit = event.seq;
-      else if (event.type === "failed") this.lastFailure = event.seq;
+      const url = typeof event.url === "string" ? event.url : undefined;
+      if (url !== undefined && (event.type === "url" || event.type === "committed")) this.address = url;
+      if (event.type === "committed") {
+        this.lastCommit = event.seq;
+        if (url !== undefined) observeRefusal(this.account, url);
+      } else if (event.type === "failed") this.lastFailure = event.seq;
     }
     for (const wake of this.waiters) wake();
   }

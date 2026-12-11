@@ -79,6 +79,16 @@ test("an ABKit navigation reports the address its document committed, not the on
   });
 });
 
+// Chromium latches a refusal only from a document it commits; a redirect
+// through the sign-in host that lands back at Gemini is no refusal.
+test("an ABKit navigation that only passes through Google's sign-in host is not refused", async () => {
+  await withTab({ hops: ["https://accounts.google.com/ServiceLogin", "https://gemini.google.com/app"] }, async (tab, refusal) => {
+    await tab.navigate("https://gemini.google.com/app");
+    expect(tab.url()).toBe("https://gemini.google.com/app");
+    expect(refusal).toEqual({});
+  });
+});
+
 test.each([
   ["https://www.google.com/sorry/index?continue=x", "google_sorry", 75],
   ["https://accounts.google.com/v3/signin/identifier", "browser_login_required", 77],
@@ -86,6 +96,13 @@ test.each([
   await withTab({ commit }, async (tab, refusal) => {
     await expect(tab.navigate("https://gemini.google.com/app")).rejects.toMatchObject({ message: reason, exitCode });
     expect(refusal).toEqual({ reason });
+  });
+});
+
+test("an event the tab does not read cannot hide Google's refusal in the same batch", async () => {
+  await withTab({ commit: "https://www.google.com/sorry/index", noise: true }, async (tab, refusal) => {
+    await expect(tab.navigate("https://gemini.google.com/app")).rejects.toMatchObject({ message: "google_sorry", exitCode: 75 });
+    expect(refusal).toEqual({ reason: "google_sorry" });
   });
 });
 

@@ -46,16 +46,24 @@ export class AbkitHost {
     input.on("error", () => this.disconnect());
     output.on("error", () => this.disconnect());
     output.once("end", () => this.disconnect());
-    let buffer = Buffer.alloc(0);
+    // Chunks are joined once a whole frame has arrived, so a large frame is
+    // copied once rather than on every chunk.
+    let chunks: Buffer[] = [];
+    let size = 0;
     output.on("data", (chunk: Buffer) => {
       if (this.ended) return;
-      buffer = Buffer.concat([buffer, chunk]);
-      while (buffer.length >= 4) {
-        const length = buffer.readUInt32LE(0);
+      chunks.push(chunk);
+      size += chunk.length;
+      while (size >= 4) {
+        if (chunks[0]!.length < 4) chunks = [Buffer.concat(chunks, size)];
+        const length = chunks[0]!.readUInt32LE(0);
         if (length > maxFrameBytes) return this.disconnect();
-        if (buffer.length < 4 + length) return;
+        if (size < 4 + length) return;
+        const buffer = chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks, size);
         const frame = buffer.subarray(4, 4 + length);
-        buffer = buffer.subarray(4 + length);
+        const rest = buffer.subarray(4 + length);
+        chunks = rest.length ? [rest] : [];
+        size = rest.length;
         try { this.receive(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(frame))); }
         catch { return this.disconnect(); } // A broken protocol stream cannot authorize another input.
       }

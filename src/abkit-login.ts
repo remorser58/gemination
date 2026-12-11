@@ -32,36 +32,49 @@ export async function openAbkitLogin(target: AbkitTarget, email: string): Promis
   try { viewerPath = join(dirname(realpathSync(target.executable)), "ABView"); }
   catch { throw new ProviderError("Cannot find the ABKit host. Reinstall ABKit."); }
   if (!existsSync(viewerPath)) throw new ProviderError("This ABKit has no ABView window. Update ABKit.");
+  // A signal, a viewer that cannot start or dies before its window shows, or
+  // a window that never opens ends the login; cleanup always runs.
   const stop = new AbortController();
-  const cancel = () => stop.abort(new ProviderError("ABKit login cancelled."));
+  const failed = Promise.withResolvers<never>();
+  failed.promise.catch(() => {});
+  const fail = (error: ProviderError) => {
+    stop.abort(error);
+    failed.reject(error);
+  };
+  const cancel = () => fail(new ProviderError("ABKit login cancelled."));
   process.on("SIGINT", cancel);
   process.on("SIGTERM", cancel);
+  const ready = Promise.withResolvers<string>();
+  const done = Promise.withResolvers<void>();
   let host: AbkitHost | undefined;
+  let block: number | undefined;
+  let shown = false;
   const viewer = spawn(viewerPath, [], { env: browserEnvironment(), stdio: ["pipe", "pipe", "ignore"] });
+  viewer.once("error", () => fail(new ProviderError("Cannot start the ABKit window (ABView).")));
+  viewer.stdin!.on("error", () => fail(new ProviderError("The ABKit window closed before it opened.")));
+  viewer.once("exit", () => {
+    if (shown) done.resolve();
+    else fail(new ProviderError("The ABKit window closed before it opened."));
+  });
+  createInterface({ input: viewer.stdout! }).on("line", line => {
+    let parsed: z.infer<typeof viewerMessage>;
+    try { parsed = viewerMessage.parse(JSON.parse(line)); } catch { return; }
+    if ("ready" in parsed) ready.resolve(parsed.ready.mach);
+    else if ("input" in parsed) {
+      if (host && parsed.input.block === block) void host.call("input", { block, events: parsed.input.events, live: true }).catch(() => {});
+    } else if (("closed" in parsed ? parsed.closed.block : parsed.ended.block) === block) done.resolve();
+  });
   try {
     // The system clipboard lets the user paste from a password manager.
     host = await AbkitHost.launch({ executable: target.executable, dataDir }, stop.signal, { clipboard: "system" });
     const page = host;
     const url = "https://accounts.google.com/ServiceLogin?continue=" + encodeURIComponent("https://gemini.google.com/app") + "&Email=" + encodeURIComponent(email);
-    const { block } = opened.parse(await page.call("open", { url, width: 900, height: 720, scale: 2, profile: target.profile }));
-    const ready = Promise.withResolvers<string>();
-    const done = Promise.withResolvers<void>();
-    ready.promise.catch(() => {});
-    createInterface({ input: viewer.stdout! }).on("line", line => {
-      let parsed: z.infer<typeof viewerMessage>;
-      try { parsed = viewerMessage.parse(JSON.parse(line)); } catch { return; }
-      if ("ready" in parsed) ready.resolve(parsed.ready.mach);
-      else if ("input" in parsed && parsed.input.block === block) void page.call("input", { block, events: parsed.input.events, live: true }).catch(() => {});
-      else if (("closed" in parsed && parsed.closed.block === block) || ("ended" in parsed && parsed.ended.block === block)) done.resolve();
-    });
-    viewer.once("exit", () => { ready.reject(new ProviderError("The ABKit window closed before it opened.")); done.resolve(); });
-    const failed = Promise.withResolvers<never>();
-    failed.promise.catch(() => {});
-    stop.signal.addEventListener("abort", () => failed.reject(stop.signal.reason), { once: true });
-    const opening = setTimeout(() => failed.reject(new ProviderError("The ABKit window did not open.")), 30_000);
+    ({ block } = opened.parse(await Promise.race([page.call("open", { url, width: 900, height: 720, scale: 2, profile: target.profile }), failed.promise])));
+    const opening = setTimeout(() => fail(new ProviderError("The ABKit window did not open.")), 30_000);
     const mach = await Promise.race([ready.promise, failed.promise]).finally(() => clearTimeout(opening));
     viewer.stdin!.write(JSON.stringify({ show: { block, title: `Gemination ABKit login: ${email}`, scale: 2 } }) + "\n");
-    await page.call("present", { block, to: { mach } });
+    await Promise.race([page.call("present", { block, to: { mach } }), failed.promise]);
+    shown = true;
     console.log(`Sign into ${email} in the ABKit window, then close the window once Gemini opens.`);
     await Promise.race([done.promise, failed.promise]);
   } finally {

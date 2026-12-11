@@ -179,6 +179,11 @@ test("ABKit members must use distinct profiles in one data dir", async () => {
   // A profile is a folder in the data dir, so a case variant is the same profile where folder names ignore case.
   if (process.platform === "linux") expect(prepareProviderPool(variants, root).members).toHaveLength(2);
   else expect(() => prepareProviderPool(variants, root)).toThrow("distinct ABKit profiles");
+  // A disabled member owns its profile too: its login selects only itself.
+  const disabled = await parse(manifest({ accounts: [abkit("alpha"),
+    abkit("beta", { enabled: false, dataDir: join(root, "provider", "pools", "work", "abkit-data"), profile: "alpha" })] }));
+  expect(() => prepareProviderPool(disabled, root, { accountId: "beta" })).toThrow("distinct ABKit profiles");
+  expect(() => prepareProviderPool(disabled, root)).toThrow("distinct ABKit profiles");
 });
 
 test("an ABKit data dir may not overlap a Chromium profile or another ABKit data dir", async () => {

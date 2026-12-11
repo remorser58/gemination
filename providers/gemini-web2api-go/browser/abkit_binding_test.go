@@ -2,7 +2,9 @@ package main
 
 import (
 	"encoding/json"
+	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -140,6 +142,44 @@ func TestAbkitPoolSharesOneDataDirAndRequiresDistinctProfiles(t *testing.T) {
 				t.Fatal("invalid ABKit pool bootstrap accepted")
 			}
 		})
+	}
+}
+
+// An ABKit update links ~/.o2/lib/abkit to a new version folder; continuations
+// and model lists stay with the pool.
+func TestAbkitUpdateKeepsPoolState(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("creating a symlink needs a privilege on Windows")
+	}
+	wire, bun := abkitBootstrap(t)
+	dir := filepath.Dir(bun)
+	link := filepath.Join(dir, "abkit")
+	for _, version := range []string{"0.2.9", "0.2.10"} {
+		folder := filepath.Join(dir, "versions", version)
+		if err := os.MkdirAll(folder, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(folder, "ABHost"), nil, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, account := range wire.Accounts {
+		account.Binding["GEMINATION_ABKIT_BIN"] = filepath.Join(link, "ABHost")
+	}
+	scopes := []string{}
+	for _, version := range []string{"0.2.9", "0.2.10"} {
+		os.Remove(link)
+		if err := os.Symlink(filepath.Join(dir, "versions", version), link); err != nil {
+			t.Fatal(err)
+		}
+		config, err := readFixtureBootstrap(wire, bun)
+		if err != nil {
+			t.Fatal(err)
+		}
+		scopes = append(scopes, config.accounts[0].driver.stateScope)
+	}
+	if scopes[0] != scopes[1] {
+		t.Fatal("an ABKit update changed the pool's browser state scope")
 	}
 }
 
