@@ -100,19 +100,24 @@ test("an ABKit tab's address follows same-document changes but not a pending nav
   });
 });
 
+// A navigation settles only on the host's answers, and on Windows CI
+// expect(...).rejects never saw such a wait settle (as in the Chromium
+// driver tests). Each outcome is awaited, then compared.
+const failure = (navigation: Promise<void>) => navigation.then(() => undefined, (error: Error) => error);
+
 test.each([
   ["https://www.google.com/sorry/index?continue=x", "google_sorry", 75],
   ["https://accounts.google.com/v3/signin/identifier", "browser_login_required", 77],
 ] as const)("an ABKit navigation that commits %s stops the request", async (commit, reason, exitCode) => {
   await withTab({ commit }, async (tab, refusal) => {
-    await expect(tab.navigate("https://gemini.google.com/app")).rejects.toMatchObject({ message: reason, exitCode });
+    expect(await failure(tab.navigate("https://gemini.google.com/app"))).toMatchObject({ message: reason, exitCode });
     expect(refusal).toEqual({ reason });
   });
 });
 
 test("an event the tab does not read cannot hide Google's refusal in the same batch", async () => {
   await withTab({ commit: "https://www.google.com/sorry/index", noise: true }, async (tab, refusal) => {
-    await expect(tab.navigate("https://gemini.google.com/app")).rejects.toMatchObject({ message: "google_sorry", exitCode: 75 });
+    expect(await failure(tab.navigate("https://gemini.google.com/app"))).toMatchObject({ message: "google_sorry", exitCode: 75 });
     expect(refusal).toEqual({ reason: "google_sorry" });
   });
 });
