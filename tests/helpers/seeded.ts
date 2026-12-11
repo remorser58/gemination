@@ -1,7 +1,5 @@
 // A deterministic generator for property tests (mulberry32). A case is named
 // by its seed, so a counterexample reruns exactly.
-export type Seeded = ReturnType<typeof seeded>;
-
 export function seeded(seed: number) {
   let state = seed >>> 0;
   const next = () => {

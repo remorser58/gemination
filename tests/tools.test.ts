@@ -140,34 +140,37 @@ describe("Gemination MCP tools", () => {
     const dir = mkdtempSync(join(tmpdir(), "gemination-mock-rg-"));
     const spec = join(dir, "outcome.json");
     const which = Bun.which;
-    const rg = makeMockCli(dir, "rg", `
-      import { readFileSync } from "node:fs";
-      import { join } from "node:path";
-      const { exit, files, events, junk } = JSON.parse(readFileSync(${JSON.stringify(spec)}, "utf8"));
-      const root = process.argv.at(-1);
-      if (process.argv.includes("--files")) {
-        process.stdout.write(files.map(name => join(root, name) + "\\n").join(""));
-      } else {
-        const lines = events.map(event => JSON.stringify(event.type === "match"
-          ? { type: "match", data: { path: { text: join(root, event.name) }, lines: { text: "needle\\n" }, line_number: 1 } }
-          : event));
-        process.stdout.write((junk ? ["not json"] : []).concat(lines).map(line => line + "\\n").join(""));
-      }
-      process.stderr.write("rg: some message\\n");
-      process.exitCode = exit;
-    `);
-    const spy = spyOn(Bun, "which").mockImplementation((command, options) => command === "rg" ? rg : which(command, options));
+    let spy: Mock<typeof Bun.which> | undefined;
     let close: (() => Promise<void>) | undefined;
     try {
+      const rg = makeMockCli(dir, "rg", `
+        import { readFileSync } from "node:fs";
+        import { join } from "node:path";
+        const { exit, files, events, junk } = JSON.parse(readFileSync(${JSON.stringify(spec)}, "utf8"));
+        const root = process.argv.at(-1);
+        if (process.argv.includes("--files")) {
+          process.stdout.write(files.map(name => join(root, name) + "\\n").join(""));
+        } else {
+          const lines = events.map(event => JSON.stringify(event.type === "match"
+            ? { type: "match", data: { path: { text: join(root, event.name) }, lines: { text: "needle\\n" }, line_number: 1 } }
+            : event));
+          process.stdout.write((junk ? ["not json"] : []).concat(lines).map(line => line + "\\n").join(""));
+        }
+        process.stderr.write("rg: some message\\n");
+        process.exitCode = exit;
+      `);
+      spy = spyOn(Bun, "which").mockImplementation((command, options) => command === "rg" ? rg : which(command, options));
       const connected = await connectTestClient();
       close = connected.close;
       const client = connected.client;
       for (const name of ["a.txt", "b.txt", "scan-only.txt"]) writeFileSync(join(workspaceDir, name), "needle\n");
       const wrong: string[] = [];
-      // Every combination: mode, exit status, which files rg reports, whether
-      // it ends with a summary event, and a non-JSON line before the events.
+      // Every combination: mode, exit status, which files rg reports, and in
+      // content mode whether a summary event ends the output and a non-JSON
+      // line precedes it. Files mode prints only paths.
       for (const mode of ["content", "files"] as const) for (const exit of [0, 1, 2, 3])
-      for (const reported of [[], ["a.txt"], ["b.txt"], ["a.txt", "b.txt"]]) for (const summary of [false, true]) for (const junk of [false, true]) {
+      for (const reported of [[], ["a.txt"], ["b.txt"], ["a.txt", "b.txt"]])
+      for (const summary of mode === "content" ? [false, true] : [false]) for (const junk of mode === "content" ? [false, true] : [false]) {
         const events = [
           ...reported.flatMap(name => [{ type: "begin" }, { type: "match", name }, { type: "end" }]),
           ...(summary ? [{ type: "summary", data: { stats: { searches: reported.length } } }] : []),
@@ -186,7 +189,7 @@ describe("Gemination MCP tools", () => {
       }
       expect(wrong).toEqual([]);
     } finally {
-      spy.mockRestore();
+      spy?.mockRestore();
       await close?.();
       await removeMockCliDir(dir);
     }

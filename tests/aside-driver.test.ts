@@ -6177,11 +6177,12 @@ test("every generated prompt reaches the page unchanged and its cell passes Asid
       };
     })()`);
     // One driver run per prompt is slow, so the raw prompts travel as one,
-    // joined by a character no fragment holds. Joining also places every
-    // fragment next to another prompt's, which only widens the property.
-    const result = await runDriver(aside, prompts.join("\u0001"));
+    // joined by "~": no fragment holds it, and as a raw character that is
+    // neither a word character nor a space it keeps each prompt's word
+    // boundaries, so no match a prompt alone would give is lost.
+    const result = await runDriver(aside, prompts.join("~"));
     expect({ code: result.code, error: result.error }).toEqual({ code: 0, error: "navigations=1" });
-    expect(JSON.parse(JSON.parse(result.raw).text).split("\u0001")).toEqual(prompts);
+    expect(JSON.parse(JSON.parse(result.raw).text).split("~")).toEqual(prompts);
   } finally {
     await removeMockCliDir(dir);
   }
