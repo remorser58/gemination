@@ -8,6 +8,7 @@ import { Script } from "node:vm";
 import { makeMockCli, prepareMockCli, removeMockCliDir } from "./helpers/mock-cli.ts";
 import { readAsideProgram } from "../src/aside-program.ts";
 import { longPrompt, scriptRefusals } from "./helpers/snapshot-chat.ts";
+import { seeded } from "./helpers/seeded.ts";
 
 beforeAll(prepareMockCli, 120_000);
 
@@ -4406,6 +4407,57 @@ test.each<{ scenario: string; prompt: string; turn: FakeElement; observed: strin
   )).toEqual(observed);
 });
 
+// Property for the displayed-question check (#31). The check accepts a turn
+// exactly when its displayed words are the prompt's. This holds for any prompt
+// and any of Gemini's line layouts: with or without aria-hidden on the line
+// elements, a screen-reader label that repeats the prompt, an edit control,
+// inline elements splitting a word, and hidden text inside a line.
+// The label cannot stand in for lines that differ. An aria-hidden element
+// around the lines still hides them; that layout is not generated.
+test("accepts a displayed question exactly when its shown words are the prompt's, across generated layouts", async () => {
+  const vocabulary = ["alpha", "beta", "gamma", "needle", "x", "7", "é", "end."];
+  const hiddenText = [
+    () => new FakeElement("span", { "aria-hidden": "true" }, ["zzz"]),
+    () => new FakeElement("span", {}, ["zzz"], { display: "none" }),
+    () => new FakeElement("span", {}, ["zzz"], { visibility: "hidden" }),
+    () => new FakeElement("span", { class: "cdk-visually-hidden" }, ["zzz"]),
+    () => element("mat-icon", "zzz"),
+  ];
+  const wrong: string[] = [];
+  for (let seed = 1; seed <= 200; seed++) {
+    const random = seeded(seed);
+    const lines = Array.from({ length: random.int(1, 4) }, () =>
+      Array.from({ length: random.int(1, 4) }, () => random.pick(vocabulary)).join(" "));
+    const prompt = lines.join("\n");
+    // In a quarter of the cases the first displayed word is another word.
+    const differs = random.int(0, 3) === 0;
+    const shown = differs ? [lines[0]!.replace(/^\S+/, "zzz"), ...lines.slice(1)] : lines;
+    const lineElement = (text: string) => {
+      const cut = random.int(0, text.length);
+      const parts: (FakeElement | string)[] = [text.slice(0, cut), element("span", text.slice(cut))];
+      if (random.bool()) parts.splice(random.int(0, parts.length), 0, random.pick(hiddenText)());
+      return new FakeElement("p", { class: "query-text-line", ...(random.bool() ? { "aria-hidden": "true" } : {}) }, parts);
+    };
+    const labelClass = random.pick([undefined, "cdk-visually-hidden", "cdk-visually-hidden screen-reader-user-query-label", "gds-screen-reader-only"]);
+    const label = labelClass ? [new FakeElement(random.bool() ? "h5" : "span", { class: labelClass }, ["You said " + prompt])] : [];
+    const labelInside = random.bool();
+    const turn = new FakeElement("user-query", {}, [
+      ...(labelInside ? [] : label),
+      ...(random.bool() ? [element("button", element("mat-icon", "edit"))] : []),
+      new FakeElement("div", { class: "query-text" }, [...(labelInside ? label : []), ...shown.map(lineElement)]),
+    ]);
+    const page = historyPage({ fresh: true, prompt, userTurn: () => turn });
+    page.view.answered = false;
+    await pageScript.runInNewContext(page.state);
+    await submitPage(page.state);
+    page.view.href = savedRoot + "/" + savedId;
+    page.transcript.push(element("div", "shown answer"));
+    const outcome = await page.state.gemination!.finish().then(() => "read", () => page.state.gemination!.mismatch?.check ?? "failed");
+    if (outcome !== (differs ? "turn_text_differs" : "read")) wrong.push(`seed ${seed}: ${outcome}`);
+  }
+  expect(wrong).toEqual([]);
+});
+
 test("continues reading the same chat across query and fragment changes", async () => {
   const page = historyPage({ fresh: true });
   page.view.answered = false;
@@ -6093,6 +6145,48 @@ test.each([
     await removeMockCliDir(dir);
   }
 });
+
+// Property for the module filter fix (#35): for any prompt built from code
+// fragments, comments and the characters Aside's pattern looks for, the
+// driver's first REPL cell never matches the pattern, the request line holds
+// none of the characters that could start a match, and the page parses the
+// prompt unchanged. #30's "("-only escape failed this on U+2028 and "/".
+test("every generated prompt reaches the page unchanged and its cell passes Aside's module filter", async () => {
+  const fragments = ["import", "require", "(", ")", "/*", "*/", "//", "\n", "\r\n", " ", "\t", "\u2028", "\u2029", "\"", "'", "\\", "`",
+    "await import(\"./x.js\")", "require /* c */ ('y')", "import x from 'y'", "</script>", "\u0000", "é", "🙂", "\ud800", "x"];
+  const prompts: string[] = [];
+  for (let seed = 1; seed <= 300; seed++) {
+    const random = seeded(seed);
+    prompts.push(Array.from({ length: random.int(1, 12) }, () => random.pick(fragments)).join(""));
+  }
+  const dir = mkdtempSync(join(tmpdir(), "gemination-aside-test-"));
+  try {
+    const aside = await makeMockAside(dir, `(() => {
+      let data;
+      return (code, profile, call) => {
+        const text = (value) => ({ content: [{ type: "text", text: value }] });
+        if (${asideModuleAccess}.test(code)) return { content: [{ type: "text", text: "Error: Error: Error: External modules are not available in the REPL: no import or require." }], isError: true };
+        if (call === 0) {
+          const line = code.split("\\n", 1)[0];
+          if (/[(/\\u2028\\u2029]/.test(line)) return text("GEMINATION_SUBMIT/1 1 unescaped_request");
+          data = JSON.parse(line.slice("const request = ".length, -1));
+          return text("GEMINATION_SUBMIT/1 1");
+        }
+        if (call === 1) return text("GEMINATION_SUBMIT/1 1");
+        return text("GEMINATION_REPLY/1 " + JSON.stringify({ text: JSON.stringify(data.prompt) }));
+      };
+    })()`);
+    // One driver run per prompt is slow, so the raw prompts travel as one,
+    // joined by "~": no fragment holds it, and as a raw character that is
+    // neither a word character nor a space it keeps each prompt's word
+    // boundaries, so no match a prompt alone would give is lost.
+    const result = await runDriver(aside, prompts.join("~"));
+    expect({ code: result.code, error: result.error }).toEqual({ code: 0, error: "navigations=1" });
+    expect(JSON.parse(JSON.parse(result.raw).text).split("~")).toEqual(prompts);
+  } finally {
+    await removeMockCliDir(dir);
+  }
+}, 30_000);
 
 test("passes over the restoration report and writes only the verified reply", async () => {
   const dir = mkdtempSync(join(tmpdir(), "gemination-aside-test-"));

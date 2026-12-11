@@ -129,6 +129,72 @@ describe("Gemination MCP tools", () => {
     }
   }
 
+  // Property for #28 over every rg outcome: what search_files returns follows
+  // from rg's exit status and output alone. Exit 0 or 1 returns rg's results.
+  // Exit 2 returns rg's results once rg printed any --json event (it searched,
+  // and some files were unreadable). Only exit 2 with no event, a pattern rg
+  // refused, runs the fallback scan, and only in content mode. Any other exit
+  // is an error. Before #28 every exit 2 ran the scan, which blocks the server.
+  // A timed-out rg is not generated: it takes the 15 s limit.
+  test("search_files returns what rg's exit status and output determine, for every rg outcome", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "gemination-mock-rg-"));
+    const spec = join(dir, "outcome.json");
+    const which = Bun.which;
+    let spy: Mock<typeof Bun.which> | undefined;
+    let close: (() => Promise<void>) | undefined;
+    try {
+      const rg = makeMockCli(dir, "rg", `
+        import { readFileSync } from "node:fs";
+        import { join } from "node:path";
+        const { exit, files, events, junk } = JSON.parse(readFileSync(${JSON.stringify(spec)}, "utf8"));
+        const root = process.argv.at(-1);
+        if (process.argv.includes("--files")) {
+          process.stdout.write(files.map(name => join(root, name) + "\\n").join(""));
+        } else {
+          const lines = events.map(event => JSON.stringify(event.type === "match"
+            ? { type: "match", data: { path: { text: join(root, event.name) }, lines: { text: "needle\\n" }, line_number: 1 } }
+            : event));
+          process.stdout.write((junk ? ["not json"] : []).concat(lines).map(line => line + "\\n").join(""));
+        }
+        process.stderr.write("rg: some message\\n");
+        process.exitCode = exit;
+      `);
+      spy = spyOn(Bun, "which").mockImplementation((command, options) => command === "rg" ? rg : which(command, options));
+      const connected = await connectTestClient();
+      close = connected.close;
+      const client = connected.client;
+      for (const name of ["a.txt", "b.txt", "scan-only.txt"]) writeFileSync(join(workspaceDir, name), "needle\n");
+      const wrong: string[] = [];
+      // Every combination: mode, exit status, which files rg reports, and in
+      // content mode whether a summary event ends the output and a non-JSON
+      // line precedes it. Files mode prints only paths.
+      for (const mode of ["content", "files"] as const) for (const exit of [0, 1, 2, 3])
+      for (const reported of [[], ["a.txt"], ["b.txt"], ["a.txt", "b.txt"]])
+      for (const summary of mode === "content" ? [false, true] : [false]) for (const junk of mode === "content" ? [false, true] : [false]) {
+        const events = [
+          ...reported.flatMap(name => [{ type: "begin" }, { type: "match", name }, { type: "end" }]),
+          ...(summary ? [{ type: "summary", data: { stats: { searches: reported.length } } }] : []),
+        ];
+        writeFileSync(spec, JSON.stringify({ exit, files: reported, events, junk }));
+        const res = await client.callTool({ name: "search_files", arguments: { pattern: mode === "files" ? "txt" : "needle", mode } });
+        const body = parseToolJson(res);
+        const observed = res.isError ? String(body.error).replace(/\):.*$/s, ")")
+          : (body.results as Array<{ relativePath: string }>).map(result => result.relativePath).sort();
+        const expected = exit === 3 ? "rg failed (exit 3)"
+          : mode === "content" && exit === 2 && events.length === 0 ? ["a.txt", "b.txt", "scan-only.txt"]
+          : reported;
+        if (JSON.stringify(observed) !== JSON.stringify(expected)) {
+          wrong.push(`${mode} exit ${exit} reported ${reported.join("+") || "none"} summary ${summary} junk ${junk}: ${JSON.stringify(observed)}`);
+        }
+      }
+      expect(wrong).toEqual([]);
+    } finally {
+      spy?.mockRestore();
+      await close?.();
+      await removeMockCliDir(dir);
+    }
+  }, 120_000);
+
   test("search_files keeps rg's matches when rg could not read some files, without walking the folder", async () => {
     // The walk would also report this file, which rg skipped by its ignore rules.
     writeFileSync(join(workspaceDir, "ignored.txt"), "needle\n");
@@ -169,13 +235,15 @@ describe("Gemination MCP tools", () => {
     const savedConfig = process.env.RIPGREP_CONFIG_PATH;
     const search = async (rg: string | null) => {
       const spy = spyOn(Bun, "which").mockImplementation((command, options) => command === "rg" ? rg : which(command, options));
-      const { client, close } = await connectTestClient();
+      let close: (() => Promise<void>) | undefined;
       try {
-        const res = parseToolJson(await client.callTool({ name: "search_files", arguments: { pattern: mode === "files" ? "txt" : "needle", mode } }));
+        const connected = await connectTestClient();
+        close = connected.close;
+        const res = parseToolJson(await connected.client.callTool({ name: "search_files", arguments: { pattern: mode === "files" ? "txt" : "needle", mode } }));
         return (res.results as Array<{ relativePath: string }>).map(result => result.relativePath).sort();
       } finally {
         spy.mockRestore();
-        await close();
+        await close?.();
       }
     };
     try {
