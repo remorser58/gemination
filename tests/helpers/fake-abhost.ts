@@ -10,6 +10,8 @@ export interface FakeHostPlan {
   readonly hops?: readonly string[];
   /** Also reports an event the tab does not read, with a url that is no string, in the commit's batch. */
   readonly noise?: boolean;
+  /** Addresses the page moves to after the commit (url events, no commit): its own changes or navigations it starts. */
+  readonly after?: readonly string[];
   /** The wrapper's answer to every eval, or an ABHost error kind and message. */
   readonly eval?: { readonly ok: unknown } | { readonly error: { readonly kind: string; readonly message: string } };
 }
@@ -70,11 +72,13 @@ export function makeFakeAbHost(dir: string, plan: FakeHostPlan = {}): { readonly
         // As ABHost does, goto answers before the load: url events name the
         // target and each redirect, then the document commits.
         reply({});
+        push(block, { type: "progress", value: 0.1 });
         for (const url of [fields.url, ...(plan.hops ?? [])]) push(block, { type: "url", url });
         block.url = plan.commit ?? fields.url;
         if (plan.noise) push(block, { type: "console", level: "log", text: "x", url: null, line: 0 });
         push(block, { type: "url", url: block.url });
         push(block, { type: "committed", url: block.url });
+        for (const url of plan.after ?? []) push(block, { type: "url", url });
       } else if (op === "events") {
         if (block.waiter) send({ id: block.waiter.id, browser: { ok: { events: [], next: seq + 1, dropped: 0 } } });
         block.waiter = fields.wait ? { id, after: fields.after ?? 0 } : undefined;

@@ -89,6 +89,17 @@ test("an ABKit navigation that only passes through Google's sign-in host is not 
   });
 });
 
+// As a Chromium tab's address, the address follows the committed document and
+// its own same-document changes, not a navigation to another origin that has
+// yet to commit.
+test("an ABKit tab's address follows same-document changes but not a pending navigation elsewhere", async () => {
+  await withTab({ after: ["https://gemini.google.com/app/0123abcd", "https://accounts.google.com/ServiceLogin"] }, async (tab, refusal) => {
+    await tab.navigate("https://gemini.google.com/app");
+    expect(tab.url()).toBe("https://gemini.google.com/app/0123abcd");
+    expect(refusal).toEqual({});
+  });
+});
+
 test.each([
   ["https://www.google.com/sorry/index?continue=x", "google_sorry", 75],
   ["https://accounts.google.com/v3/signin/identifier", "browser_login_required", 77],

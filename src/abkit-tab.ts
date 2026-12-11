@@ -7,7 +7,7 @@ import { BrowserDriverError } from "./page-driver.ts";
 const opened = z.object({ block: z.number().int().positive() });
 // Only navigation events are read; any other event, whatever its fields,
 // cannot end the follower or hide a refusal in the same batch.
-const reported = z.object({ events: z.array(z.object({ seq: z.number().int(), type: z.string(), url: z.unknown() })) });
+const reported = z.object({ events: z.array(z.object({ seq: z.number().int(), type: z.string(), url: z.unknown().optional() })) });
 const evaluation = z.object({ value: z.unknown() });
 type Reported = z.infer<typeof reported>["events"];
 
@@ -44,6 +44,8 @@ function roleMatches(role: string, name: RegExp): Element[] {
 // reported before it starts, so only its own commit ends its wait.
 export class AbkitTab implements LocatorTab {
   private address = "about:blank";
+  // The committed document's origin; url events within it move the address.
+  private origin?: string;
   private seen = 0;
   private lastCommit = 0;
   private lastFailure = 0;
@@ -72,19 +74,25 @@ export class AbkitTab implements LocatorTab {
 
   // url events follow the page's address, including a same-document change
   // such as a chat's new ID; they also name a navigation's target and each
-  // redirect before it commits. As in ChromiumTab, only a document the tab
-  // commits latches Google's refusal: another origin is always another
-  // document, so a same-document change cannot reach either refusal.
+  // redirect before it commits. As in ChromiumTab, the address and Google's
+  // refusal follow committed documents, and a url event moves the address
+  // only within the committed document's origin: another origin is always
+  // another document, which commits before it counts.
   private absorb(events: Reported) {
     for (const event of events) {
       if (event.seq <= this.seen) continue;
       this.seen = event.seq;
-      const url = typeof event.url === "string" ? event.url : undefined;
-      if (url !== undefined && (event.type === "url" || event.type === "committed")) this.address = url;
+      const href = typeof event.url === "string" ? event.url : undefined;
+      const origin = href === undefined ? undefined : URL.parse(href)?.origin;
       if (event.type === "committed") {
         this.lastCommit = event.seq;
-        if (url !== undefined) observeRefusal(this.account, url);
-      } else if (event.type === "failed") this.lastFailure = event.seq;
+        if (href !== undefined) {
+          this.address = href;
+          this.origin = origin;
+          observeRefusal(this.account, href);
+        }
+      } else if (event.type === "url" && href !== undefined && origin !== undefined && origin === this.origin) this.address = href;
+      else if (event.type === "failed") this.lastFailure = event.seq;
     }
     for (const wake of this.waiters) wake();
   }
