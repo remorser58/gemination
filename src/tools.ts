@@ -796,10 +796,14 @@ export function createGeminationMcpServer(ctx: ToolContext): McpServer {
 
         const rgBin = Bun.which("rg");
         if (rgBin) {
+          // --no-config: a ripgrep config named by RIPGREP_CONFIG_PATH can add flags that change
+          // what rg searches, such as --follow, which enters linked folders the fallback scan never
+          // enters. Ignore files (.gitignore, .ignore) are not config and still apply.
           const argv = mode === "files"
-            ? [rgBin, "--files", ...(glob ? [`--glob=${glob}`] : []), "--", searchRoot]
+            ? [rgBin, "--no-config", "--files", ...(glob ? [`--glob=${glob}`] : []), "--", searchRoot]
             : [
                 rgBin,
+                "--no-config",
                 "--json",
                 "--line-number",
                 "--ignore-case",

@@ -158,6 +158,103 @@ describe("Gemination MCP tools", () => {
     expect(res.results).toEqual([expect.objectContaining({ relativePath: "code.txt", line: 1, text: "call(x)" })]);
   });
 
+  // ripgrep reads the file RIPGREP_CONFIG_PATH names, one argument per line,
+  // before its own arguments unless it is given --no-config. This rg does the
+  // same and enters a linked folder only when those arguments include --follow,
+  // as ripgrep does. The fallback scan never enters a linked folder.
+  test.each(["content", "files"] as const)("search_files ignores the user's ripgrep config, so rg and the fallback scan return the same results (%s)", async mode => {
+    const dir = mkdtempSync(join(tmpdir(), "gemination-mock-rg-"));
+    const outside = mkdtempSync(join(tmpdir(), "gemination-search-outside-"));
+    const which = Bun.which;
+    const savedConfig = process.env.RIPGREP_CONFIG_PATH;
+    const search = async (rg: string | null) => {
+      const spy = spyOn(Bun, "which").mockImplementation((command, options) => command === "rg" ? rg : which(command, options));
+      const { client, close } = await connectTestClient();
+      try {
+        const res = parseToolJson(await client.callTool({ name: "search_files", arguments: { pattern: mode === "files" ? "txt" : "needle", mode } }));
+        return (res.results as Array<{ relativePath: string }>).map(result => result.relativePath).sort();
+      } finally {
+        spy.mockRestore();
+        await close();
+      }
+    };
+    try {
+      const rg = makeMockCli(dir, "rg", `
+        import { lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+        import { join } from "node:path";
+        const argv = process.argv;
+        const config = argv.includes("--no-config") || !process.env.RIPGREP_CONFIG_PATH ? []
+          : readFileSync(process.env.RIPGREP_CONFIG_PATH, "utf8").split(/\\r?\\n/).filter(Boolean);
+        const follow = [...config, ...argv].includes("--follow");
+        const files = [];
+        const walk = folder => {
+          for (const name of readdirSync(folder)) {
+            const full = join(folder, name);
+            const linked = lstatSync(full).isSymbolicLink() || realpathSync(full) !== join(realpathSync(folder), name);
+            if (linked && !follow) continue;
+            if (statSync(full).isDirectory()) walk(full);
+            else files.push(full);
+          }
+        };
+        walk(argv.at(-1));
+        if (argv.includes("--files")) {
+          process.stdout.write(files.map(file => file + "\\n").join(""));
+        } else {
+          const pattern = argv[argv.indexOf("-e") + 1].toLowerCase();
+          for (const file of files) {
+            readFileSync(file, "utf8").split("\\n").forEach((line, index) => {
+              if (line.toLowerCase().includes(pattern)) process.stdout.write(JSON.stringify({
+                type: "match", data: { path: { text: file }, lines: { text: line + "\\n" }, line_number: index + 1 },
+              }) + "\\n");
+            });
+          }
+        }
+      `);
+      writeFileSync(join(workspaceDir, "visible.txt"), "needle\n");
+      writeFileSync(join(outside, "linked.txt"), "needle\n");
+      symlinkSync(outside, join(workspaceDir, "linked"), process.platform === "win32" ? "junction" : "dir");
+      writeFileSync(join(dir, "ripgrep-config"), "--follow\n");
+      const walked = await search(null);
+      process.env.RIPGREP_CONFIG_PATH = join(dir, "ripgrep-config");
+      expect({ walked, rg: await search(rg) }).toEqual({ walked: ["visible.txt"], rg: ["visible.txt"] });
+    } finally {
+      if (savedConfig === undefined) delete process.env.RIPGREP_CONFIG_PATH;
+      else process.env.RIPGREP_CONFIG_PATH = savedConfig;
+      rmSync(outside, { recursive: true, force: true });
+      await removeMockCliDir(dir);
+    }
+  }, 30_000);
+
+  // An installed ripgrep, where the host has one (CI runners do not): its
+  // ignore files are not its config, so .gitignore inside a repository and
+  // .ignore still apply while the user's config does not.
+  const installedRg = Bun.which("rg");
+  test.if(installedRg !== null)("search_files with the installed ripgrep keeps .gitignore and .ignore rules and ignores the user's config", async () => {
+    const outside = mkdtempSync(join(tmpdir(), "gemination-search-outside-"));
+    const savedConfig = process.env.RIPGREP_CONFIG_PATH;
+    const { client, close } = await connectTestClient();
+    try {
+      mkdirSync(join(workspaceDir, ".git"));
+      writeFileSync(join(workspaceDir, ".gitignore"), "by-git.txt\n");
+      writeFileSync(join(workspaceDir, ".ignore"), "by-ignore.txt\n");
+      for (const name of ["visible.txt", "by-git.txt", "by-ignore.txt"]) writeFileSync(join(workspaceDir, name), "needle\n");
+      writeFileSync(join(outside, "linked.txt"), "needle\n");
+      symlinkSync(outside, join(workspaceDir, "linked"), process.platform === "win32" ? "junction" : "dir");
+      writeFileSync(join(configDir, "ripgrep-config"), "--follow\n--no-ignore\n");
+      process.env.RIPGREP_CONFIG_PATH = join(configDir, "ripgrep-config");
+      const found = async (mode: "content" | "files") => {
+        const res = parseToolJson(await client.callTool({ name: "search_files", arguments: { pattern: mode === "files" ? "txt" : "needle", mode } }));
+        return (res.results as Array<{ relativePath: string }>).map(result => result.relativePath).sort();
+      };
+      expect({ content: await found("content"), files: await found("files") }).toEqual({ content: ["visible.txt"], files: ["visible.txt"] });
+    } finally {
+      if (savedConfig === undefined) delete process.env.RIPGREP_CONFIG_PATH;
+      else process.env.RIPGREP_CONFIG_PATH = savedConfig;
+      await close();
+      rmSync(outside, { recursive: true, force: true });
+    }
+  }, 30_000);
+
   test("filesystem read/write/edit/search/list tools work end-to-end", async () => {
     const { client, close } = await connectTestClient();
     try {
