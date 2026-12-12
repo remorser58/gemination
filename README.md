@@ -1,10 +1,10 @@
 [English](README.en.md) | [日本語](docs/i18n/README.ja.md) | **한국어** | [简体中文](README.zh-CN.md) | [繁體中文](README.zh-TW.md)
 
-# Gemination — Gemini Web → Local PC MCP 커넥터
+# Gemination (제미네이션) — Gemini Web → Local PC MCP 커넥터
 
 Gemination connects Gemini Web and local MCP clients to an authorized workspace, with a Studio UI, OAuth-protected HTTP transport, stdio integration, and an OpenAI-compatible model gateway.
 
-`gemination`은 [gemini.google.com](https://gemini.google.com)의 **공식 MCP 커넥터(Custom Connector)**를 통해 웹 채팅창에서 내 로컬 PC(**macOS · Windows · Linux**)의 파일, 검색, Git, 셸 명령, 백그라운드 프로세스를 제어할 수 있게 해주는 로컬 MCP 서버입니다.
+**Gemination(제미네이션)**은 [gemini.google.com](https://gemini.google.com)의 **공식 MCP 커넥터(Custom Connector)**를 통해 웹 채팅창에서 내 로컬 PC(**macOS · Windows · Linux**)의 파일, 검색, Git, 셸 명령, 백그라운드 프로세스를 제어할 수 있게 해주는 로컬 MCP 서버입니다.
 
 - **크로스 플랫폼 네이티브 지원 (macOS · Windows · Linux)**: macOS Finder/`.command`, Windows PowerShell/`winget`/`.bat`/시작프로그램, Linux `zenity`/`kdialog`/`systemd --user`/`start-ui.sh` 를 하나의 코드베이스로 지원합니다.
 - **공식 프로토콜 준수**: Stateless **Streamable HTTP** (`/mcp`) + **OAuth 2.1** (RFC 9728 Protected Resource Metadata, RFC 8414 Authorization Server Metadata, RFC 7591 Dynamic Client Registration, PKCE `S256`, RFC 8707 Resource Indicators) 내장
@@ -446,6 +446,14 @@ bun run connect status     # omp: 등록됨 (최신) 확인
 - Gemini CLI(`connect gemini-cli`)는 개인 Google 계정 경로가 폐지되어 "migrate to Antigravity" 안내만 나오는 경우가 있습니다. 그때는 `agy`를 쓰세요.
 
 ---
+
+## 프로젝트 이름과 관련 저장소
+
+**제미네이션**은 Gemination의 한국어 이름입니다. **젬웹쫀쿠**, **쥅쫀쿠**, **쥅동화**도 같은 프로젝트를 가리킵니다. 설치·명령·설정에서 사용하는 이름은 `gemination`입니다.
+
+- [Duetomation · Duet2api(듓동화)](https://github.com/remorser58/Duetomation): Claude Duet 연결 프로젝트입니다.
+- [Musemation · Muse2api(뮺동화)](https://github.com/remorser58/Musemation): Meta Muse 연결 프로젝트입니다.
+- [Dotomation(닷동화)](https://github.com/remorser58/dotomation): Dots 에이전트의 작업 배정·진행 기록·작업 루프를 관리합니다.
 
 ## 라이선스
 
