@@ -321,6 +321,31 @@ describe("fetch_chat_images MCP tool end-to-end", () => {
     }
   });
 
+  test("a dry run reports a failed discovery as an error, not as zero images", async () => {
+    const base = realpathSync(mkdtempSync(join(tmpdir(), "gemination-chat-images-dry-")));
+    const root = join(base, "ws");
+    const cfg = join(base, "cfg");
+    mkdirSync(root, { recursive: true });
+    mkdirSync(cfg, { recursive: true });
+    const { client, close } = await connectToolClient(makeTestContext(root, cfg), async (opts) => ({
+      transport: "aside",
+      resolvedUrl: opts.conversationUrl,
+      images: [],
+      skipped: [{ index: -1, alt: "", reason: "Aside discovery: JSON parse failed" }],
+    }));
+    try {
+      const res = await client.callTool({
+        name: "fetch_chat_images",
+        arguments: { conversation_url: "c_523cecedc9bc8bff", output_dir: root, dry_run: true },
+      });
+      expect(res.isError).toBe(true);
+      expect(String(parseToolJson(res).error)).toContain("JSON parse failed");
+    } finally {
+      await close();
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
   test("is registered in createServer tool list", async () => {
     const base = mkdtempSync(join(tmpdir(), "gemination-chat-images-reg-"));
     const root = join(base, "ws");
@@ -358,9 +383,11 @@ function createSandboxedAsideRunner(params: {
   readonly resolvedUrl: string;
   readonly items: ReadonlyArray<{ readonly src: string; readonly alt: string; readonly width: number; readonly height: number; readonly srcHost: string; readonly dataUrl: string | null }>;
   readonly disableWebCrypto?: boolean;
+  readonly sandboxGlobal?: Record<string, unknown>;
   readonly interceptOutput?: (title: string, output: string, callIndex: number) => string;
 }) {
-  const sandboxGlobal: Record<string, unknown> = params.disableWebCrypto ? {} : { crypto: globalThis.crypto };
+  const sandboxGlobal: Record<string, unknown> =
+    params.sandboxGlobal ?? (params.disableWebCrypto ? {} : { crypto: globalThis.crypto });
   const emittedLines: string[] = [];
   const recordedTimeouts: number[] = [];
   let closedTabs = 0;
@@ -420,8 +447,12 @@ function createSandboxedAsideRunner(params: {
   return { runner, sandboxGlobal, emittedLines, recordedTimeouts, getClosedTabs: () => closedTabs };
 }
 
+function leftoverImageKeys(sandboxGlobal: Record<string, unknown>): string[] {
+  return Object.keys(sandboxGlobal).filter((key) => key.startsWith("__geminationImg"));
+}
+
 describe("extractViaAside chunked transfer, SHA-256 verification, and guarded JSON parsing", () => {
-  test("reassembles >256 KB synthetic PNG base64 in 32-48 KB chunks with SHA-256 verification and cleans up globalThis.__geminationImgB64", async () => {
+  test("reassembles >256 KB synthetic PNG base64 in 32-48 KB chunks with SHA-256 verification and leaves nothing on globalThis", async () => {
     const largePng = buildLargeSyntheticPng(280 * 1024);
     expect(largePng.byteLength).toBeGreaterThan(256 * 1024);
     const largeDataUrl = `data:image/png;base64,${largePng.toString("base64")}`;
@@ -478,8 +509,7 @@ describe("extractViaAside chunked transfer, SHA-256 verification, and guarded JS
         expect(line.length).toBeLessThanOrEqual(ASIDE_IMAGE_CHUNK_SIZE + 512);
       }
 
-      // Verify globalThis.__geminationImgB64 and tab state were cleaned up in finally
-      expect("__geminationImgB64" in sim.sandboxGlobal).toBe(false);
+      expect(leftoverImageKeys(sim.sandboxGlobal)).toEqual([]);
       expect(sim.getClosedTabs()).toBeGreaterThanOrEqual(1);
 
       // Verify timeout scaled upward after discovery and chunk count
@@ -559,7 +589,64 @@ describe("extractViaAside chunked transfer, SHA-256 verification, and guarded JS
     expect(result.skipped?.[0]?.index).toBe(0);
     expect(result.skipped?.[0]?.alt).toBe("corrupted-image");
     expect(result.skipped?.[0]?.reason).toContain("SHA-256 mismatch");
-    expect("__geminationImgB64" in sim.sandboxGlobal).toBe(false);
+    expect(leftoverImageKeys(sim.sandboxGlobal)).toEqual([]);
+  });
+
+  test("two extractions in one REPL keep their own bytes when their chunks interleave", async () => {
+    const shared: Record<string, unknown> = { crypto: globalThis.crypto };
+    const options = {
+      conversationUrl: "https://gemini.google.com/app/523cecedc9bc8bff",
+      source: "aside",
+      profile: "test-profile",
+      onlyGenerated: true,
+      limit: 10,
+      minDimension: 256,
+      waitMs: 5_000,
+      dryRun: false,
+    } as const;
+    const extract = (dataUrl: string, beforeCall: (title: string) => Promise<void>) => {
+      const sim = createSandboxedAsideRunner({
+        resolvedUrl: options.conversationUrl,
+        items: [{
+          src: "https://lh3.googleusercontent.com/gg-dl/shared-repl",
+          alt: "shared",
+          width: 1024,
+          height: 1024,
+          srcHost: "lh3.googleusercontent.com",
+          dataUrl,
+        }],
+        sandboxGlobal: shared,
+      });
+      const runner: AsideReplRunner = {
+        ...sim.runner,
+        runRepl: async (title, code, opts) => {
+          await beforeCall(title);
+          return await sim.runner.runRepl(title, code, opts);
+        },
+      };
+      return extractViaAside(options, { findAsideBinary: () => "/usr/local/bin/aside", createRunner: () => runner });
+    };
+
+    const firstUrl = `data:image/png;base64,${buildLargeSyntheticPng(280 * 1024).toString("base64")}`;
+    const secondUrl = `data:image/png;base64,${buildLargeSyntheticPng(300 * 1024).toString("base64")}`;
+    // The first extraction waits before its second chunk until the second one has stored its own image.
+    const secondStored = Promise.withResolvers<void>();
+    const firstWaiting = Promise.withResolvers<void>();
+    const first = extract(firstUrl, async (title) => {
+      if (title !== "Gemination Fetch Image 1 Chunk 2") return;
+      firstWaiting.resolve();
+      await secondStored.promise;
+    });
+    await firstWaiting.promise;
+    const second = extract(secondUrl, async (title) => {
+      if (title === "Gemination Fetch Image 1 Chunk 2") secondStored.resolve();
+    });
+
+    const results = await Promise.all([first, second]);
+    expect(results.map((result) => result.skipped)).toEqual([undefined, undefined]);
+    expect(results[0]!.images[0]?.base64 === firstUrl).toBe(true);
+    expect(results[1]!.images[0]?.base64 === secondUrl).toBe(true);
+    expect(leftoverImageKeys(shared)).toEqual([]);
   });
 
   test("degrades truncated chunk and discovery JSON stdout lines into structured skipped diagnostics without uncaught SyntaxError", async () => {
@@ -620,7 +707,7 @@ describe("extractViaAside chunked transfer, SHA-256 verification, and guarded JS
     expect(chunkRes.skipped?.[0]?.reason).toContain("JSON parse failed");
     expect(chunkRes.skipped?.[0]?.reason).toContain("payloadLen=");
     expect(chunkRes.skipped?.[0]?.reason).toContain("tail=");
-    expect("__geminationImgB64" in chunkSim.sandboxGlobal).toBe(false);
+    expect(leftoverImageKeys(chunkSim.sandboxGlobal)).toEqual([]);
 
     // 2. Truncated discovery JSON degrades cleanly to skipped without SyntaxError
     const discSim = createSandboxedAsideRunner({
@@ -667,7 +754,7 @@ describe("extractViaAside chunked transfer, SHA-256 verification, and guarded JS
     expect(discRes.skipped?.[0]?.reason).toContain("payloadLen=");
     expect(discRes.skipped?.[0]?.reason).toContain("unterminated");
     expect(discSim.getClosedTabs()).toBeGreaterThanOrEqual(1);
-    expect("__geminationImgB64" in discSim.sandboxGlobal).toBe(false);
+    expect(leftoverImageKeys(discSim.sandboxGlobal)).toEqual([]);
 
     // 3. Direct parseMarkedJson sanity check for missing marker
     const missingMarker = parseMarkedJson("no marker here", ASIDE_CHUNK_MARKER, { parse: (v: unknown) => v } as never, "Test");

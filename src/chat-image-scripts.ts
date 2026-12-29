@@ -279,8 +279,10 @@ const activeTab = state?.tab;
 const item = state?.items?.[${index}];
 const readFn = ${PAGE_READ_IMAGE_FN};
 const sha256Hex = ${ASIDE_SHA256_FN};
-delete globalThis.__geminationImgB64;
-if (state) delete state.currentSha256;
+if (state) {
+  delete state.currentBase64;
+  delete state.currentSha256;
+}
 let base64 = null;
 if (activeTab && item) {
   base64 = await activeTab.evaluate(readFn, item.src);
@@ -306,10 +308,8 @@ if (typeof base64 !== "string" || base64.length === 0) {
   const sha256 = await sha256Hex(base64);
   const chunk = base64.slice(0, ${safeChunkSize});
   if (totalLen > chunk.length) {
-    globalThis.__geminationImgB64 = base64;
-    if (state) state.currentSha256 = sha256;
-  } else {
-    delete globalThis.__geminationImgB64;
+    state.currentBase64 = base64;
+    state.currentSha256 = sha256;
   }
   console.log(${JSON.stringify(ASIDE_CHUNK_MARKER)} + JSON.stringify({
     index: ${index},
@@ -333,13 +333,13 @@ export function buildAsideReadImageChunkCode(
   const safeChunkSize = Math.max(1024, Math.floor(chunkSize));
   return `
 const state = globalThis[${keyJson}];
-const b64 = typeof globalThis.__geminationImgB64 === "string" ? globalThis.__geminationImgB64 : "";
+const b64 = typeof state?.currentBase64 === "string" ? state.currentBase64 : "";
 const totalLen = b64.length;
 const chunk = b64.slice(${safeOffset}, ${safeOffset + safeChunkSize});
 const sha256 = typeof state?.currentSha256 === "string" ? state.currentSha256 : null;
-if (${safeOffset} + chunk.length >= totalLen) {
-  delete globalThis.__geminationImgB64;
-  if (state) delete state.currentSha256;
+if (state && ${safeOffset} + chunk.length >= totalLen) {
+  delete state.currentBase64;
+  delete state.currentSha256;
 }
 console.log(${JSON.stringify(ASIDE_CHUNK_MARKER)} + JSON.stringify({
   index: ${index},
@@ -353,5 +353,5 @@ console.log(${JSON.stringify(ASIDE_CHUNK_MARKER)} + JSON.stringify({
 
 export function buildAsideCleanupCode(stateKey: string): string {
   const keyJson = JSON.stringify(stateKey);
-  return `delete globalThis.__geminationImgB64; if (globalThis[${keyJson}]?.tab) { await closeTab(globalThis[${keyJson}].tab).catch(() => {}); } delete globalThis[${keyJson}];`;
+  return `if (globalThis[${keyJson}]?.tab) { await closeTab(globalThis[${keyJson}].tab).catch(() => {}); } delete globalThis[${keyJson}];`;
 }

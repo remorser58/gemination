@@ -141,6 +141,11 @@ export function registerChatImagesTool(deps: ChatImagesToolDeps): void {
           dryRun: dry_run,
         });
 
+        if (extracted.images.length === 0 && extracted.skipped && extracted.skipped.length > 0) {
+          const detail = extracted.skipped.map((s) => s.reason).join("; ");
+          return errorResult(`Failed to extract images from ${extracted.resolvedUrl}: ${detail}`);
+        }
+
         if (dry_run) {
           return jsonResult({
             dryRun: true,
@@ -156,15 +161,10 @@ export function registerChatImagesTool(deps: ChatImagesToolDeps): void {
               height: img.height,
               srcHost: img.srcHost,
             })),
-            ...(extracted.skipped && extracted.skipped.length > 0 ? { skipped: extracted.skipped } : {}),
           });
         }
 
         if (extracted.images.length === 0) {
-          if (extracted.skipped && extracted.skipped.length > 0) {
-            const detail = extracted.skipped.map((s) => s.reason).join("; ");
-            return errorResult(`Failed to extract images from ${extracted.resolvedUrl}: ${detail}`);
-          }
           return errorResult(
             `No generated images (>= ${min_dimension}px) found at ${extracted.resolvedUrl}. Confirm the conversation is signed in and has finished rendering images.`,
           );

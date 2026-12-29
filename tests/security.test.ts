@@ -222,7 +222,8 @@ describe("resolveSafePath", () => {
     ).toThrow(SecurityError);
   });
 
-  test("allows mounted non-system /Volumes entries and blocks unmounted or ghost volumes", () => {
+  // The stand-in for /Volumes is a real folder, and a Windows path cannot stand for a macOS one.
+  test.skipIf(process.platform === "win32")("allows mounted non-system /Volumes entries and blocks unmounted or ghost volumes", () => {
     const fakeVolumesRoot = realpathSync(mkdtempSync(join(tmpdir(), "gemination-fake-volumes-")));
     try {
       const mountedVol = join(fakeVolumesRoot, "Backup");
@@ -271,7 +272,7 @@ describe("resolveSafePath", () => {
     }
   });
 
-  test("blocks /Volumes system volumes and sensitive backup/secret subtrees even when mounted", () => {
+  test.skipIf(process.platform === "win32")("blocks /Volumes system volumes and sensitive backup/secret subtrees even when mounted", () => {
     const fakeVolumesRoot = realpathSync(mkdtempSync(join(tmpdir(), "gemination-fake-volumes-sec-")));
     try {
       const mountedVol = join(fakeVolumesRoot, "Backup");
@@ -461,6 +462,52 @@ describe("canonicalizePath", () => {
 });
 
 describe("checkCommandSafety", () => {
+  const isBlocked = (command: string): boolean => {
+    try {
+      checkCommandSafety(command);
+      return false;
+    } catch (error) {
+      if (error instanceof SecurityError) return true;
+      throw error;
+    }
+  };
+
+  test("blocks a catastrophic delete that runs through another command, a quoted script or an unparsed line", () => {
+    const allowed = [
+      "timeout 10 rm -rf ~",
+      "timeout 10 rm -rf ~; echo done",
+      "echo / | xargs rm -rf /",
+      "find . -exec rm -rf / \\;",
+      "bash -euo pipefail -c 'cd /tmp && rm -rf ~'",
+      'ssh host "cd /; rm -rf ~"',
+      "git submodule foreach 'cd /; rm -rf ~'",
+      'git commit -m "$(timeout 5 rm -rf ~)"',
+      "# don't keep the build\nrm -rf ~",
+      "cat > note.txt <<EOF\nit's here\nEOF\nrm -rf ~",
+      "rm -rf {dist,build} ~",
+      "rm -rf `cat list` ~",
+      "rm -rf /*/",
+      "# don't\nmkfs.ext4 /dev/sda1",
+      'Remove-Item -Recurse -Force -Path (Join-Path $env:USERPROFILE "*")',
+      "echo ${x:-$(shutdown now)}",
+    ].filter((command) => !isBlocked(command));
+    expect(allowed).toEqual([]);
+  });
+
+  test("allows a delete whose own targets are safe", () => {
+    const blocked = [
+      "rm -rf build; cd ~",
+      "rm -rf build | tee /",
+      "rm -rf ~/{.cache/a,.cache/b}",
+      "rm -rf $HOME/{a,b}",
+      "rm -rf ${BUILD_DIR}/out",
+      "find . -name node_modules -exec rm -rf {} +",
+      'git commit -am "a; b" -m "fix rm -rf ~ bug"',
+      "git commit --message='stop rm -rf / early'",
+    ].filter(isBlocked);
+    expect(blocked).toEqual([]);
+  });
+
   test("allows normal development commands", () => {
     expect(() => checkCommandSafety("ls -la && git status")).not.toThrow();
     expect(() => checkCommandSafety("bun test tests")).not.toThrow();

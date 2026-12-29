@@ -466,14 +466,16 @@ export function resolveSafePath(
 const SELF_SERVICE_STOP_REASON =
   "Stopping or unloading the Gemination service from inside Gemination kills this server before it can come back. Restart it in place instead: `launchctl kickstart -k gui/$(id -u)/com.gemination.agent` (macOS) or `systemctl --user restart gemination` (Linux).";
 
-const WHOLE_COMMAND_CATASTROPHIC_PATTERNS: Array<{ pattern: RegExp; reason: string }> = [
+// An operand of `rm` ends at `;`, `&` or `|`: the `~` of a later command is not a delete target.
+const CATASTROPHIC_COMMAND_PATTERNS: Array<{ pattern: RegExp; reason: string }> = [
   {
-    pattern: /:\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:/,
-    reason: "Fork bomb pattern is blocked",
+    pattern: /(^|[;&|\s])(?:[^\s;&|]*\/)?rm\s+[^\n;&|]*(?:-[a-zA-Z]*[rR][a-zA-Z]*f|-[a-zA-Z]*f[a-zA-Z]*[rR]|-[a-zA-Z]*[rR][a-zA-Z]*\s+-[a-zA-Z]*f|-[a-zA-Z]*f[a-zA-Z]*\s+-[a-zA-Z]*[rR]|--recursive\b[^\n;&|]*--force\b|--force\b[^\n;&|]*--recursive\b)[^\n;&|]*(\s+\/+(\*|[\s;&|)]|$)|["']?~\/?["']?([\s;&|)]|$)|["']?\$\{?HOME\}?\/?["']?([\s;&|)]|$))/,
+    reason: "Catastrophic recursive delete targeting root or home directory",
   },
-];
-
-const SEGMENT_CATASTROPHIC_PATTERNS: Array<{ pattern: RegExp; reason: string }> = [
+  {
+    pattern: /(^|[;&|\s])(?:[^\s;&|]*\/)?rm\s+[^\n;&|]*--no-preserve-root\b/,
+    reason: "rm --no-preserve-root is blocked",
+  },
   {
     pattern: /(^|[;&|\s])(?:[^\s;&|]*\/)?(mkfs(\.[a-z0-9]+)?|newfs_[a-z0-9]+)\b/,
     reason: "Filesystem formatting commands are blocked",
@@ -481,6 +483,10 @@ const SEGMENT_CATASTROPHIC_PATTERNS: Array<{ pattern: RegExp; reason: string }> 
   {
     pattern: /(^|[;&|\s])dd\b[^\n]*\bof=\/dev\/(disk|rdisk|sd[a-z]|nvme|hd[a-z])/,
     reason: "Raw block-device write via dd is blocked",
+  },
+  {
+    pattern: /:\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:/,
+    reason: "Fork bomb pattern is blocked",
   },
   {
     pattern: /(^|[;&|\s])diskutil\s+(eraseDisk|eraseVolume|partitionDisk|zeroDisk)\b/i,
@@ -505,9 +511,9 @@ const SEGMENT_CATASTROPHIC_PATTERNS: Array<{ pattern: RegExp; reason: string }> 
 ];
 
 const CATASTROPHIC_RM_TARGET_PATTERNS = [
-  /^\/+\*?$/,
-  /^~(?:\/+\*?)?$/,
-  /^\$\{?HOME\}?(?:\/+\*?)?$/,
+  /^\/[/*]*$/,
+  /^~(?:\/[/*]*)?$/,
+  /^\$\{?HOME\}?(?:\/[/*]*)?$/,
 ];
 
 function getCatastrophicRmReason(executable: string, args: readonly string[]): string | null {
@@ -551,6 +557,8 @@ function getCatastrophicRmReason(executable: string, args: readonly string[]): s
   return null;
 }
 
+const GIT_MESSAGE_VALUE_RE = /(\s(?:-[a-zA-Z]*m|--message)(?:=|\s*))(?:"(?:[^"\\]|\\[\s\S])*"|'[^']*')/g;
+
 const POWER_COMMANDS = new Set(["shutdown", "shutdown.exe", "reboot", "halt", "poweroff"]);
 const SHELL_PREFIX_KEYWORDS = new Set([
   "if",
@@ -576,6 +584,9 @@ const WRAPPER_VALUE_FLAGS: Record<string, ReadonlySet<string>> = {
   exec: new Set(["-a"]),
 };
 const SUDO_SHORT_VALUE_CHARS = new Set(["u", "g", "C", "h", "p", "r", "t", "T", "U", "R", "D"]);
+// `${HOME}`, `{}` and `{a,b}` are part of a word. Other braces group commands, and one that could
+// hold a quote or a substitution is split so that nothing inside it goes unchecked.
+const WORD_BRACES_RE = /\$\{\w+\}|\{(?:[^\s{}()'"`$;&|]*(?:,|\.\.)[^\s{}()'"`$;&|]*)?\}/y;
 
 function collectRawSegments(
   input: string,
@@ -688,23 +699,14 @@ function collectRawSegments(
       continue;
     }
 
-    if (ch === "$" && input[i + 1] === "{") {
-      buf += "${";
-      i += 2;
-      let braceDepth = 1;
-      while (i < input.length && braceDepth > 0) {
-        const inner = input[i]!;
-        if (inner === "\\" && i + 1 < input.length) {
-          buf += inner + input[i + 1]!;
-          i += 2;
-          continue;
-        }
-        if (inner === "{") braceDepth += 1;
-        else if (inner === "}") braceDepth -= 1;
-        buf += inner;
-        i += 1;
+    if (ch === "{" || (ch === "$" && input[i + 1] === "{")) {
+      WORD_BRACES_RE.lastIndex = i;
+      const braces = WORD_BRACES_RE.exec(input)?.[0];
+      if (braces) {
+        buf += braces;
+        i += braces.length;
+        continue;
       }
-      continue;
     }
 
     if (ch === "`") {
@@ -1018,13 +1020,22 @@ function classifyCommandSafety(command: string, depth = 0): string | null {
   if (depth > 4) return null;
   const segments: string[] = [];
   collectRawSegments(command, 0, false, segments);
-  for (const segment of segments) {
-    for (const rule of SEGMENT_CATASTROPHIC_PATTERNS) {
-      if (rule.pattern.test(segment)) {
-        return rule.reason;
-      }
+  const commands = segments.map((segment) => ({ segment, parsed: parseSegmentCommand(segment) }));
+
+  // The patterns read the whole text because the parser cannot see everything that runs: `xargs rm`,
+  // PowerShell parentheses, or the lines after an apostrophe in a comment. Only a git message is left
+  // out. One with a command substitution no longer equals its segment, so it stays.
+  let text = command;
+  for (const { segment, parsed } of commands) {
+    if (parsed?.executable === "git") {
+      text = text.replace(segment, () => segment.replace(GIT_MESSAGE_VALUE_RE, "$1"));
     }
-    const parsed = parseSegmentCommand(segment);
+  }
+  for (const rule of CATASTROPHIC_COMMAND_PATTERNS) {
+    if (rule.pattern.test(text)) return rule.reason;
+  }
+
+  for (const { parsed } of commands) {
     if (!parsed) continue;
     const rmReason = getCatastrophicRmReason(parsed.executable, parsed.args);
     if (rmReason) {
@@ -1054,11 +1065,6 @@ export function checkCommandSafety(command: string): void {
     throw new SecurityError("Command contains NUL byte");
   }
   const flattened = trimmed.replace(/\\\r?\n/g, "").replace(/`\r?\n/g, " ");
-  for (const rule of WHOLE_COMMAND_CATASTROPHIC_PATTERNS) {
-    if (rule.pattern.test(trimmed) || rule.pattern.test(flattened)) {
-      throw new SecurityError(`Blocked dangerous command: ${rule.reason}`);
-    }
-  }
   const reason = classifyCommandSafety(trimmed) ?? classifyCommandSafety(flattened);
   if (reason) {
     throw new SecurityError(`Blocked dangerous command: ${reason}`);
