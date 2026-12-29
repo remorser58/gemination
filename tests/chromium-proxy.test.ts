@@ -188,7 +188,8 @@ async function launchWithFixtureCertificate(launch: ChromiumLaunch, certificate:
   finally { hook.mockRestore(); }
 }
 
-async function deadline<T>(promise: Promise<T>, timeout = 15_000): Promise<T> {
+// Edge on a Windows runner can stall for over 15 s, so this matches the browser's own 30 s start allowance.
+async function deadline<T>(promise: Promise<T>, timeout = 30_000): Promise<T> {
   let timer: NodeJS.Timeout | undefined;
   try { return await Promise.race([promise, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("Proxy fixture deadline exceeded.")), timeout); })]); }
   finally { clearTimeout(timer); }
