@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { beforeAll, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -7,6 +7,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import { z } from "zod";
 import {
   computeAsideTimeoutBudgetMs,
   extractViaAside,
@@ -27,7 +28,14 @@ import {
 import { registerUndoTool } from "../src/tools-undo.ts";
 import { createGeminationMcpServer } from "../src/tools.ts";
 import { ProcessManager } from "../src/process-manager.ts";
+import { AuditLogger } from "../src/security.ts";
 import type { ToolContext } from "../src/types.ts";
+import { makeMockCli, prepareMockCli, removeMockCliDir } from "./helpers/mock-cli.ts";
+
+beforeAll(prepareMockCli, 120_000);
+
+// Stands for chat text or image data in an Aside answer. No error may repeat it.
+const PRIVATE_PAYLOAD = "PRIVATE_CHAT_SENTINEL";
 
 // Minimal valid 1x1 PNG (67 bytes) and JPEG header fixture
 const TINY_PNG = Buffer.from(
@@ -662,7 +670,7 @@ describe("extractViaAside chunked transfer, SHA-256 verification, and guarded JS
           width: 1024,
           height: 1024,
           srcHost: "lh3.googleusercontent.com",
-          dataUrl: smallDataUrl,
+          dataUrl: `data:image/png;base64,${PRIVATE_PAYLOAD.repeat(20)}`,
         },
         {
           src: "https://lh3.googleusercontent.com/gg-dl/good-img",
@@ -706,7 +714,8 @@ describe("extractViaAside chunked transfer, SHA-256 verification, and guarded JS
     expect(chunkRes.skipped?.[0]?.index).toBe(0);
     expect(chunkRes.skipped?.[0]?.reason).toContain("JSON parse failed");
     expect(chunkRes.skipped?.[0]?.reason).toContain("payloadLen=");
-    expect(chunkRes.skipped?.[0]?.reason).toContain("tail=");
+    expect(chunkRes.images[0]?.skipReason).toBe(chunkRes.skipped?.[0]?.reason);
+    expect(chunkRes.skipped?.[0]?.reason).not.toContain(PRIVATE_PAYLOAD);
     expect(leftoverImageKeys(chunkSim.sandboxGlobal)).toEqual([]);
 
     // 2. Truncated discovery JSON degrades cleanly to skipped without SyntaxError
@@ -724,7 +733,7 @@ describe("extractViaAside chunked transfer, SHA-256 verification, and guarded JS
       ],
       interceptOutput: (title, output) => {
         if (title === "Gemination Discover Chat Images") {
-          return `${ASIDE_DISCOVERY_MARKER}{"resolvedUrl":"https://gemini.google.com/app/523cecedc9bc8bff","images":[{"index":0,"alt":"unterminated`;
+          return `${ASIDE_DISCOVERY_MARKER}{"resolvedUrl":"https://gemini.google.com/app/523cecedc9bc8bff","images":[{"index":0,"alt":"${PRIVATE_PAYLOAD}`;
         }
         return output;
       },
@@ -752,7 +761,7 @@ describe("extractViaAside chunked transfer, SHA-256 verification, and guarded JS
     expect(discRes.skipped?.[0]?.index).toBe(-1);
     expect(discRes.skipped?.[0]?.reason).toContain("Aside discovery: JSON parse failed");
     expect(discRes.skipped?.[0]?.reason).toContain("payloadLen=");
-    expect(discRes.skipped?.[0]?.reason).toContain("unterminated");
+    expect(discRes.skipped?.[0]?.reason).not.toContain(PRIVATE_PAYLOAD);
     expect(discSim.getClosedTabs()).toBeGreaterThanOrEqual(1);
     expect(leftoverImageKeys(discSim.sandboxGlobal)).toEqual([]);
 
@@ -764,6 +773,65 @@ describe("extractViaAside chunked transfer, SHA-256 verification, and guarded JS
       expect(missingMarker.payloadLength).toBe("no marker here".length);
     }
   });
+
+  test("describes an unreadable payload by its length and never quotes it", () => {
+    const schema = z.object({ index: z.number() });
+    const payloads = [
+      `chat text ${PRIVATE_PAYLOAD}`,
+      `${ASIDE_CHUNK_MARKER}{"index":0,"chunk":"${PRIVATE_PAYLOAD}`,
+      `${ASIDE_CHUNK_MARKER}{"index":${PRIVATE_PAYLOAD}}`,
+      `${ASIDE_CHUNK_MARKER}{"index":"${PRIVATE_PAYLOAD}"}`,
+    ];
+    for (const payload of payloads) {
+      const result = parseMarkedJson(payload, ASIDE_CHUNK_MARKER, schema, "Aside image #0");
+      if (result.ok) throw new Error("An unreadable payload was accepted.");
+      expect(JSON.stringify(result)).not.toContain(PRIVATE_PAYLOAD);
+      expect(result.reason).toStartWith("Aside image #0: ");
+      expect(result.reason).toContain(`payloadLen=${payload.replace(ASIDE_CHUNK_MARKER, "").length}`);
+    }
+  });
+
+  test("keeps an unreadable Aside answer out of the tool error and audit.jsonl", async () => {
+    const base = realpathSync(mkdtempSync(join(tmpdir(), "gemination-chat-images-private-")));
+    const [root, cfg, bin] = [join(base, "ws"), join(base, "cfg"), join(base, "bin")];
+    for (const dir of [root, cfg, bin]) mkdirSync(dir);
+    const previousBin = process.env.GEMINATION_ASIDE_BIN;
+    process.env.GEMINATION_ASIDE_BIN = makeMockCli(bin, "aside", `
+import { createInterface } from "node:readline";
+const reply = (id, result) => console.log(JSON.stringify({ jsonrpc: "2.0", id, result }));
+createInterface({ input: process.stdin }).on("line", (line) => {
+  const { id, method, params } = JSON.parse(line);
+  if (method === "initialize") {
+    reply(id, { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "aside", version: "0" } });
+  }
+  if (method === "tools/call") reply(id, { content: [{ type: "text", text: "chat text ${PRIVATE_PAYLOAD}" }] });
+});
+`);
+    const server = createGeminationMcpServer({ ...makeTestContext(root, cfg), audit: new AuditLogger(cfg) });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport);
+    const client = new Client({ name: "privacy-test", version: "1.0.0" });
+    await client.connect(clientTransport);
+    try {
+      const res = await client.callTool({
+        name: "fetch_chat_images",
+        arguments: { conversation_url: "c_523cecedc9bc8bff", output_dir: root, source: "aside", profile: "test-profile" },
+      });
+      expect(res.isError).toBe(true);
+      const written = Object.entries({
+        toolError: JSON.stringify(res.content),
+        audit: readFileSync(join(cfg, "audit.jsonl"), "utf8"),
+      });
+      expect(written.filter(([, text]) => text.includes("Aside discovery: marker")).map(([name]) => name)).toEqual(["toolError", "audit"]);
+      expect(written.filter(([, text]) => text.includes(PRIVATE_PAYLOAD)).map(([name]) => name)).toEqual([]);
+    } finally {
+      if (previousBin === undefined) delete process.env.GEMINATION_ASIDE_BIN;
+      else process.env.GEMINATION_ASIDE_BIN = previousBin;
+      await client.close();
+      await server.close();
+      await removeMockCliDir(base);
+    }
+  }, 30_000);
 
   test("scales AbortController timeout budget proportionally with image count and chunks", () => {
     const base = computeAsideTimeoutBudgetMs({ waitMs: 15_000 });
