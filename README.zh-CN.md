@@ -167,7 +167,7 @@ bun run gui
 | --- | --- | --- |
 | `local_info` | 查询主机 OS／架构、允许根目录（`roots`／`readonlyRoots`）、功能标志、运行中进程数 | 读取 |
 | `list_directory` | 查询允许根目录内的目录列表（`recursive`、`maxDepth`、`limit`） | 读取 |
-| `read_file` | 读取 UTF-8 文本文件的行范围（自动阻断二进制与超大文件） | 读取 |
+| `read_file` | 读取 UTF-8 文本文件的行范围（自动阻断二进制与超大文件；在 macOS 上，仅存于 iCloud 的文件会先下载，最多重试 8 秒） | 读取 |
 | `write_file` | 创建、覆盖、追加文件（`--read-only` 时阻断） | 写入 |
 | `edit_file` | 精确替换文本块（支持 `replaceAll`） | 写入 |
 | `undo_file` | 还原 `write_file`·`edit_file`·`trash_file`·`move_file` 变更前的快照、取消已创建文件的删除，并查询回执 | 写入 |
@@ -197,9 +197,9 @@ bun run gui
 2. **OAuth 2.1 ＋ 一次性所有者 PIN 同意**：所有 `/mcp` 调用都需要有效的 Bearer 令牌，浏览器同意时需以 `scrypt` ＋ `timingSafeEqual` 验证的一次性 PIN（批准后立即作废并轮换，全局 5 次／5 分钟失败锁定）。
 3. **令牌／机密哈希存储**：`~/.config/gemination/state.json`（`0600`）不存储原始令牌、PIN 或机密，只记录哈希。
 4. **Redirect URI 白名单**：DCR 与授权请求只允许 Google 官方 OAuth 重定向主机（`oauth-redirect.googleusercontent.com`、`oauth-redirect-sandbox.googleusercontent.com`、`oauth-redirect-test.googleusercontent.com`、`vertexaisearch.cloud.google.com`）与本地测试地址（`127.0.0.1`、`localhost`），含片段（`#`）或 userinfo 的 URI 一律拒绝。
-5. **工作区隔离 ＋ 悬空符号链接与敏感路径阻断**：以 `lstatSync`·`readlinkSync`·`realpathSync` 阻断利用损坏符号链接的逃逸，并阻断 `~/.ssh`、`~/.gnupg`、`~/.aws`、`~/.kube`、`~/.docker`、`~/.npmrc`、`~/.netrc`、`~/.git-credentials`、`~/.config/{gh,gcloud,gemination}`、`~/Library/Keychains` 与 Chrome 用户数据的访问。
+5. **工作区隔离 ＋ 悬空符号链接与敏感路径阻断**：以 `lstatSync`·`readlinkSync`·`realpathSync` 阻断利用损坏符号链接的逃逸，并阻断 `~/.ssh`、`~/.gnupg`、`~/.aws`、`~/.kube`、`~/.docker`、`~/.npmrc`、`~/.netrc`、`~/.git-credentials`、`~/.config/{gh,gcloud,gemination}`、`~/Library/Keychains` 与 Chrome 用户数据的访问。在 macOS 上，`/Volumes` 下只能打开实际挂载的卷；`Macintosh HD`、`Recovery`、`Preboot`、`VM` 卷，以及任何卷内的 Time Machine 备份（`*.backupdb`、`.timemachine`）和各用户的 `.ssh`、`.aws`、钥匙串、Gemination 设置文件夹都会被阻断。
 6. **最小权限标志与注意事项**：`checkCommandSafety` 是防止误触破坏性命令的护栏，并非 OS 级沙箱。处理不受信任的仓库时，建议使用**安全模式（`--read-only --no-shell`）**。在 `--no-shell` 模式下，除 `rg`／`git` 以外的外部执行选项会被阻断，Git 会作为仓库信息读取的文件写入也会被阻断。范围包含 `.git` 文件夹内的文件（`config`·`hooks`·`commondir`·`info/attributes` 等）、`.git` 文件，以及写入后 Git 会识别为仓库的文件夹（`HEAD` 与 `objects`·`refs`，或 `HEAD` 与 `commondir`，不考虑文件／文件夹形式）内的文件；名称比对忽略大小写与 NTFS 流标记。`git_inspect` 不论模式，都不会执行仓库设置（本地／工作树范围及其包含的文件）中定义的过滤命令（`filter.<名称>.clean`·`smudge`·`process`），若存在无法读取名称的过滤器，则不进行检查。全局／系统设置的过滤器（例如 Git LFS）仍会应用。
-7. **审计日志与立即吊销**：所有工具调用都会在机密遮蔽后记录到 `~/.config/gemination/audit.jsonl`，并可用 `bun run revoke` 或 UI 立即吊销所有有效令牌。
+7. **审计日志与立即吊销**：所有工具调用都会在机密遮蔽后记录到 `~/.config/gemination/audit.jsonl`（失败的调用会附上原因），并可用 `bun run revoke` 或 UI 立即吊销所有有效令牌。
 
 ---
 

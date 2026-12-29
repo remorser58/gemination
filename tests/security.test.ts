@@ -4,7 +4,7 @@ import { homedir, tmpdir } from "node:os";
 import { basename, join, posix, win32 } from "node:path";
 import { normalizeWin32ComparisonPath } from "../src/canonical-path.ts";
 import { addApprovedRoot, defaultConfig, getConfigDir, loadConfig, removeApprovedRoot, saveConfig } from "../src/config.ts";
-import { AuditLogger, buildSanitizedChildEnv, canonicalizePath, checkCommandSafety, getSensitiveDeniedPaths, isPathInside, resolveSafePath, SecurityError, splitAbsolutePath } from "../src/security.ts";
+import { AuditLogger, buildSanitizedChildEnv, canonicalizePath, checkCommandSafety, getSensitiveDeniedPaths, isPathInside, protectedPathCheck, resolveSafePath, SecurityError, splitAbsolutePath } from "../src/security.ts";
 
 let workspaceDir: string;
 let outsideDir: string;
@@ -212,6 +212,141 @@ describe("resolveSafePath", () => {
       })).toThrow(SecurityError);
     }
   });
+
+  test("blocks /tmp/test.png when /tmp is not an approved workspace root", () => {
+    expect(() =>
+      resolveSafePath("/tmp/test.png", [workspaceDir], workspaceDir, {
+        allowMissingLeaf: true,
+        configDir,
+      }),
+    ).toThrow(SecurityError);
+  });
+
+  // The stand-in for /Volumes is a real folder, and a Windows path cannot stand for a macOS one.
+  test.skipIf(process.platform === "win32")("allows mounted non-system /Volumes entries and blocks unmounted or ghost volumes", () => {
+    const fakeVolumesRoot = realpathSync(mkdtempSync(join(tmpdir(), "gemination-fake-volumes-")));
+    try {
+      const mountedVol = join(fakeVolumesRoot, "Backup");
+      const ghostVol = join(fakeVolumesRoot, "GhostDisk");
+      mkdirSync(join(mountedVol, "projects"), { recursive: true });
+      mkdirSync(ghostVol, { recursive: true });
+      writeFileSync(join(mountedVol, "projects", "notes.txt"), "ok\n");
+
+      const mountedSet = new Set([mountedVol]);
+      const volumesPolicy = {
+        platform: "darwin",
+        volumesRoot: fakeVolumesRoot,
+        isMountedVolume: (volPath: string) => mountedSet.has(volPath),
+      };
+
+      expect(
+        resolveSafePath(join(mountedVol, "projects", "notes.txt"), [fakeVolumesRoot], fakeVolumesRoot, {
+          configDir,
+          volumesPolicy,
+        }),
+      ).toBe(join(mountedVol, "projects", "notes.txt"));
+      expect(
+        resolveSafePath(join(mountedVol, "projects", "new-file.txt"), [fakeVolumesRoot], fakeVolumesRoot, {
+          allowMissingLeaf: true,
+          configDir,
+          volumesPolicy,
+        }),
+      ).toBe(join(mountedVol, "projects", "new-file.txt"));
+
+      expect(() =>
+        resolveSafePath(join(fakeVolumesRoot, "UnmountedDisk", "newfile.txt"), [fakeVolumesRoot], fakeVolumesRoot, {
+          allowMissingLeaf: true,
+          configDir,
+          volumesPolicy,
+        }),
+      ).toThrow(SecurityError);
+      expect(() =>
+        resolveSafePath(join(ghostVol, "newfile.txt"), [fakeVolumesRoot], fakeVolumesRoot, {
+          allowMissingLeaf: true,
+          configDir,
+          volumesPolicy,
+        }),
+      ).toThrow(SecurityError);
+    } finally {
+      rmSync(fakeVolumesRoot, { recursive: true, force: true });
+    }
+  });
+
+  test.skipIf(process.platform === "win32")("blocks /Volumes system volumes and sensitive backup/secret subtrees even when mounted", () => {
+    const fakeVolumesRoot = realpathSync(mkdtempSync(join(tmpdir(), "gemination-fake-volumes-sec-")));
+    try {
+      const mountedVol = join(fakeVolumesRoot, "Backup");
+      const macHdVol = join(fakeVolumesRoot, "Macintosh HD");
+      const recoveryVol = join(fakeVolumesRoot, "Recovery");
+      const prebootVol = join(fakeVolumesRoot, "Preboot");
+      const vmVol = join(fakeVolumesRoot, "VM");
+      for (const dir of [mountedVol, macHdVol, recoveryVol, prebootVol, vmVol]) {
+        mkdirSync(dir, { recursive: true });
+      }
+
+      const mountedSet = new Set([mountedVol, macHdVol, recoveryVol, prebootVol, vmVol]);
+      const volumesPolicy = {
+        platform: "darwin",
+        volumesRoot: fakeVolumesRoot,
+        isMountedVolume: (volPath: string) => mountedSet.has(volPath),
+      };
+
+      for (const deniedPath of [
+        join(macHdVol, "etc", "passwd"),
+        join(recoveryVol, "foo"),
+        join(prebootVol, "foo"),
+        join(vmVol, "swapfile0"),
+        join(mountedVol, "Users", "indo", ".ssh", "id_rsa"),
+        join(mountedVol, "Users", "indo", ".aws", "credentials"),
+        join(mountedVol, "Users", "indo", ".config", "gemination", "config.json"),
+        join(mountedVol, "Users", "indo", "Library", "Keychains", "login.keychain-db"),
+        join(mountedVol, ".timemachine", "foo"),
+        join(mountedVol, ".backupdb", "foo"),
+        join(mountedVol, "Backups.backupdb", "foo"),
+      ]) {
+        expect(() =>
+          resolveSafePath(deniedPath, [fakeVolumesRoot], fakeVolumesRoot, {
+            allowMissingLeaf: true,
+            configDir,
+            volumesPolicy,
+          }),
+        ).toThrow(SecurityError);
+      }
+    } finally {
+      rmSync(fakeVolumesRoot, { recursive: true, force: true });
+    }
+  });
+
+  test.if(process.platform === "darwin")("enforces real /Volumes policy on darwin", () => {
+    for (const blockedPath of [
+      "/Volumes/Macintosh HD/etc/passwd",
+      "/Volumes/Recovery/foo",
+      "/Volumes/Preboot/foo",
+      "/Volumes/VM/foo",
+      "/Volumes/UnmountedDisk/newfile.txt",
+      "/Volumes/Backup/Users/indo/.ssh/id_rsa",
+      "/Volumes/Backup/Users/indo/.aws/credentials",
+      "/Volumes/Backup/Users/indo/.config/gemination/config.json",
+      "/Volumes/Backup/Users/indo/Library/Keychains/login.keychain-db",
+      "/Volumes/Backup/.timemachine/foo",
+      "/Volumes/Backup/.backupdb/foo",
+      "/tmp/test.png",
+    ]) {
+      expect(() =>
+        resolveSafePath(blockedPath, ["/Volumes"], "/Volumes", {
+          allowMissingLeaf: true,
+          configDir,
+        }),
+      ).toThrow(SecurityError);
+    }
+
+    const isProtected = protectedPathCheck(configDir);
+    expect(isProtected("/Volumes/Macintosh HD/etc/passwd")).toBe(true);
+    expect(isProtected("/Volumes/Recovery/foo")).toBe(true);
+    expect(isProtected("/Volumes/Backup/.timemachine/foo")).toBe(true);
+    expect(isProtected("/Volumes/Backup/Users/indo/.ssh/id_rsa")).toBe(true);
+    expect(isProtected("/Volumes/Backup/projects/readme.md")).toBe(false);
+  });
 });
 
 describe("canonicalizePath", () => {
@@ -327,10 +462,59 @@ describe("canonicalizePath", () => {
 });
 
 describe("checkCommandSafety", () => {
+  const isBlocked = (command: string): boolean => {
+    try {
+      checkCommandSafety(command);
+      return false;
+    } catch (error) {
+      if (error instanceof SecurityError) return true;
+      throw error;
+    }
+  };
+
+  test("blocks a catastrophic delete that runs through another command, a quoted script or an unparsed line", () => {
+    const allowed = [
+      "timeout 10 rm -rf ~",
+      "timeout 10 rm -rf ~; echo done",
+      "echo / | xargs rm -rf /",
+      "find . -exec rm -rf / \\;",
+      "bash -euo pipefail -c 'cd /tmp && rm -rf ~'",
+      'ssh host "cd /; rm -rf ~"',
+      "git submodule foreach 'cd /; rm -rf ~'",
+      'git commit -m "$(timeout 5 rm -rf ~)"',
+      "# don't keep the build\nrm -rf ~",
+      "cat > note.txt <<EOF\nit's here\nEOF\nrm -rf ~",
+      "rm -rf {dist,build} ~",
+      "rm -rf `cat list` ~",
+      "rm -rf /*/",
+      "# don't\nmkfs.ext4 /dev/sda1",
+      'Remove-Item -Recurse -Force -Path (Join-Path $env:USERPROFILE "*")',
+      "echo ${x:-$(shutdown now)}",
+    ].filter((command) => !isBlocked(command));
+    expect(allowed).toEqual([]);
+  });
+
+  test("allows a delete whose own targets are safe", () => {
+    const blocked = [
+      "rm -rf build; cd ~",
+      "rm -rf build | tee /",
+      "rm -rf ~/{.cache/a,.cache/b}",
+      "rm -rf $HOME/{a,b}",
+      "rm -rf ${BUILD_DIR}/out",
+      "find . -name node_modules -exec rm -rf {} +",
+      'git commit -am "a; b" -m "fix rm -rf ~ bug"',
+      "git commit --message='stop rm -rf / early'",
+    ].filter(isBlocked);
+    expect(blocked).toEqual([]);
+  });
+
   test("allows normal development commands", () => {
     expect(() => checkCommandSafety("ls -la && git status")).not.toThrow();
     expect(() => checkCommandSafety("bun test tests")).not.toThrow();
     expect(() => checkCommandSafety("rm -rf ./dist")).not.toThrow();
+    expect(() => checkCommandSafety("rm -rf /tmp/op-hotspot-build && bun test ~")).not.toThrow();
+    expect(() => checkCommandSafety("rm -rf ./dist && echo --no-preserve-root")).not.toThrow();
+    expect(() => checkCommandSafety('git commit -m "fix rm -rf / bug"')).not.toThrow();
     expect(() => checkCommandSafety('git commit -m "fix graceful shutdown"')).not.toThrow();
     expect(() => checkCommandSafety('git commit -m "fix; shutdown bug"')).not.toThrow();
     expect(() => checkCommandSafety("git commit -m 'handle reboot cleanly'")).not.toThrow();
@@ -345,6 +529,14 @@ describe("checkCommandSafety", () => {
     expect(() => checkCommandSafety("rm -rf /")).toThrow(SecurityError);
     expect(() => checkCommandSafety("/bin/rm -rf /")).toThrow(SecurityError);
     expect(() => checkCommandSafety("rm -rf ~")).toThrow(SecurityError);
+    expect(() => checkCommandSafety("rm -rf $HOME")).toThrow(SecurityError);
+    expect(() => checkCommandSafety("rm -rf ${HOME}")).toThrow(SecurityError);
+    expect(() => checkCommandSafety('rm -rf "$HOME/"')).toThrow(SecurityError);
+    expect(() => checkCommandSafety("echo ok && rm -rf ~")).toThrow(SecurityError);
+    expect(() => checkCommandSafety("echo ok; rm -rf /")).toThrow(SecurityError);
+    expect(() => checkCommandSafety("sudo rm -rf ~")).toThrow(SecurityError);
+    expect(() => checkCommandSafety("sh -c 'rm -rf ~'")).toThrow(SecurityError);
+    expect(() => checkCommandSafety("rm --no-preserve-root /tmp/foo")).toThrow(SecurityError);
     expect(() => checkCommandSafety("mkfs.ext4 /dev/sda1")).toThrow(SecurityError);
     expect(() => checkCommandSafety(":(){ :|:& };:")).toThrow(SecurityError);
     expect(() => checkCommandSafety("dd if=/dev/zero of=/dev/disk0")).toThrow(SecurityError);

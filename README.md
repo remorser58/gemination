@@ -173,7 +173,7 @@ Tailscale이 이미 설치/로그인되어 있다면 개인 도메인 없이 무
 | --- | --- | --- |
 | `local_info` | 호스트 OS/아키텍처, 허용 루트(`roots`/`readonlyRoots`), 기능 플래그, 실행 중 프로세스 수 조회 | 읽기 |
 | `list_directory` | 허용된 루트 내 디렉터리 목록 조회 (`recursive`, `maxDepth`, `limit`) | 읽기 |
-| `read_file` | UTF-8 텍스트 파일 줄 범위 읽기 (바이너리·초대형 파일 자동 차단) | 읽기 |
+| `read_file` | UTF-8 텍스트 파일 줄 범위 읽기 (바이너리·초대형 파일 자동 차단, macOS에서 iCloud에만 있는 파일은 내려받으며 최대 8초 재시도) | 읽기 |
 | `write_file` | 파일 생성, 덮어쓰기, 이어쓰기 (`--read-only` 시 차단) | 쓰기 |
 | `edit_file` | 정확한 텍스트 블록 치환 (`replaceAll` 지원) | 쓰기 |
 | `undo_file` | `write_file`·`edit_file`·`trash_file`·`move_file` 변경 전 스냅샷 복원·생성 파일 삭제 취소 및 영수증 조회 | 쓰기 |
@@ -203,9 +203,9 @@ Tailscale이 이미 설치/로그인되어 있다면 개인 도메인 없이 무
 2. **OAuth 2.1 + 1회성 소유자 PIN 동의**: 모든 `/mcp` 호출은 유효한 Bearer 토큰이 필요하며, 브라우저 동의 시 `scrypt` + `timingSafeEqual`로 검증되는 1회성 PIN(승인 즉시 자동 폐기·재회전, 글로벌 5회/5분 실패 잠금)을 요구합니다.
 3. **토큰/시크릿 해시 저장**: `~/.config/gemination/state.json` (`0600`)에는 원본 토큰·PIN·시크릿을 저장하지 않고 해시만 기록합니다.
 4. **Redirect URI 화이트리스트**: DCR 및 인가 요청 시 Google 공식 OAuth 리다이렉트 호스트(`oauth-redirect.googleusercontent.com`, `oauth-redirect-sandbox.googleusercontent.com`, `oauth-redirect-test.googleusercontent.com`, `vertexaisearch.cloud.google.com`) 및 로컬 테스트 주소(`127.0.0.1`, `localhost`)만 허용하며 프래그먼트(`#`)·userinfo 포함 URI를 거부합니다.
-5. **워크스페이스 격리 + Dangling Symlink & 민감 경로 차단**: `lstatSync`·`readlinkSync`·`realpathSync` 기반으로 깨진 심볼릭 링크를 악용한 탈출을 차단하며 `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.kube`, `~/.docker`, `~/.npmrc`, `~/.netrc`, `~/.git-credentials`, `~/.config/{gh,gcloud,gemination}`, `~/Library/Keychains`, Chrome 사용자 데이터 접근을 차단합니다.
+5. **워크스페이스 격리 + Dangling Symlink & 민감 경로 차단**: `lstatSync`·`readlinkSync`·`realpathSync` 기반으로 깨진 심볼릭 링크를 악용한 탈출을 차단하며 `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.kube`, `~/.docker`, `~/.npmrc`, `~/.netrc`, `~/.git-credentials`, `~/.config/{gh,gcloud,gemination}`, `~/Library/Keychains`, Chrome 사용자 데이터 접근을 차단합니다. macOS의 `/Volumes`에서는 실제로 마운트된 볼륨만 열 수 있습니다. `Macintosh HD`·`Recovery`·`Preboot`·`VM` 볼륨과, 모든 볼륨의 Time Machine 백업(`*.backupdb`·`.timemachine`) 및 사용자별 `.ssh`·`.aws`·키체인·Gemination 설정 폴더는 차단합니다.
 6. **최소 권한 플래그 및 주의사항**: `checkCommandSafety`는 우발적 파괴 명령을 막는 안전 가드레일이며 OS 수준 샌드박스가 아닙니다. 신뢰할 수 없는 저장소를 다룰 때는 **안전 모드(`--read-only --no-shell`)** 사용을 권장합니다. `--no-shell` 모드에서는 `rg`/`git` 외부 실행 옵션과 함께 Git이 저장소 정보로 읽을 파일 쓰기도 차단됩니다. `.git` 폴더 안의 파일(`config`·`hooks`·`commondir`·`info/attributes` 등), `.git` 파일, 그리고 쓰고 나면 Git이 저장소로 인식할 폴더(`HEAD`와 `objects`·`refs`, 또는 `HEAD`와 `commondir`이 파일·폴더 종류와 관계없이 있는 bare 저장소 형태) 안의 파일이 대상이며, 이름은 대소문자와 NTFS 스트림 표기를 무시하고 비교합니다. `git_inspect`는 모드와 관계없이 저장소 설정(로컬·작업 트리 범위와 그 설정이 포함한 파일)에 정의된 필터 명령(`filter.<이름>.clean`·`smudge`·`process`)을 실행하지 않고, 이름을 읽을 수 없는 필터가 있으면 검사하지 않습니다. 전역·시스템 설정의 필터(예: Git LFS)는 그대로 적용됩니다.
-7. **감사 로그 & 즉시 폐기**: 모든 도구 호출은 `~/.config/gemination/audit.jsonl`에 시크릿 마스킹 후 기록되며, `bun run revoke` 또는 UI로 모든 활성 토큰을 즉시 폐기할 수 있습니다.
+7. **감사 로그 & 즉시 폐기**: 모든 도구 호출은 `~/.config/gemination/audit.jsonl`에 시크릿 마스킹 후 기록되고(실패한 호출은 이유 포함), `bun run revoke` 또는 UI로 모든 활성 토큰을 즉시 폐기할 수 있습니다.
 
 ---
 

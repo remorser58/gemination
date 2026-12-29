@@ -162,6 +162,109 @@ export function getSensitiveDeniedPaths(
   return [...new Set([...absolutePaths, ...absolutePaths.map((p) => canonicalizeIfPossible(p, caseCache))])];
 }
 
+const DARWIN_VOLUMES_ROOT = "/Volumes";
+const DARWIN_DENIED_SYSTEM_VOLUMES = new Set(
+  ["Macintosh HD", "Recovery", "Preboot", "VM"].map((name) => foldForComparison(name)),
+);
+
+export interface DarwinVolumesPolicyOptions {
+  readonly platform?: string;
+  readonly volumesRoot?: string;
+  readonly isMountedVolume?: (volumePath: string, volumesRoot: string) => boolean;
+}
+
+function defaultIsMountedVolume(volumePath: string, volumesRoot: string): boolean {
+  try {
+    const rootStat = lstatSync(volumesRoot);
+    const volStat = lstatSync(volumePath);
+    if (!rootStat.isDirectory() || !volStat.isDirectory() || volStat.isSymbolicLink()) {
+      return false;
+    }
+    return volStat.dev !== rootStat.dev;
+  } catch {
+    return false;
+  }
+}
+
+export function getDarwinVolumesDeniedReason(
+  canonicalTarget: string,
+  options: DarwinVolumesPolicyOptions = {},
+): string | null {
+  const platform = options.platform ?? process.platform;
+  if (platform !== "darwin") return null;
+
+  const volumesRoot = posix.resolve(options.volumesRoot ?? DARWIN_VOLUMES_ROOT);
+  if (!isPathInside(canonicalTarget, volumesRoot, "darwin", true)) return null;
+
+  const rootSegs = splitAbsolutePath(volumesRoot, posix).segments;
+  const targetSegs = splitAbsolutePath(canonicalTarget, posix).segments;
+  if (targetSegs.length <= rootSegs.length) {
+    return null;
+  }
+
+  const volumeName = targetSegs[rootSegs.length]!;
+  const foldedVolume = foldForComparison(volumeName);
+  if (DARWIN_DENIED_SYSTEM_VOLUMES.has(foldedVolume)) {
+    return `points to a protected system volume (${posix.join(volumesRoot, volumeName)})`;
+  }
+
+  const subSegments = targetSegs.slice(rootSegs.length + 1);
+  const foldedSub = subSegments.map((seg) => foldForComparison(seg));
+
+  for (const seg of foldedSub) {
+    if (seg === ".backupdb" || seg.endsWith(".backupdb") || seg === ".timemachine") {
+      return `points to a protected backup subtree (${seg})`;
+    }
+  }
+
+  if (foldedSub[0] === "users" && foldedSub.length >= 3) {
+    const third = foldedSub[2];
+    if (third === ".ssh" || third === ".aws") {
+      return `points to a protected user secret path (Users/*/${third})`;
+    }
+    if (third === ".config" && foldedSub[3] === "gemination") {
+      return "points to a protected user secret path (Users/*/.config/gemination)";
+    }
+    if (third === "library" && foldedSub[3] === "keychains") {
+      return "points to a protected user secret path (Users/*/Library/Keychains)";
+    }
+  }
+
+  return null;
+}
+
+export function assertDarwinVolumesPolicy(
+  canonicalTarget: string,
+  inputPath = canonicalTarget,
+  options: DarwinVolumesPolicyOptions = {},
+): void {
+  const platform = options.platform ?? process.platform;
+  if (platform !== "darwin") return;
+
+  const volumesRoot = posix.resolve(options.volumesRoot ?? DARWIN_VOLUMES_ROOT);
+  if (!isPathInside(canonicalTarget, volumesRoot, "darwin", true)) return;
+
+  const deniedReason = getDarwinVolumesDeniedReason(canonicalTarget, options);
+  if (deniedReason) {
+    throw new SecurityError(`Access denied: "${inputPath}" ${deniedReason}`);
+  }
+
+  const rootSegs = splitAbsolutePath(volumesRoot, posix).segments;
+  const targetSegs = splitAbsolutePath(canonicalTarget, posix).segments;
+  if (targetSegs.length <= rootSegs.length) {
+    return;
+  }
+
+  const volumeName = targetSegs[rootSegs.length]!;
+  const volumePath = posix.join(volumesRoot, volumeName);
+  const checkMounted = options.isMountedVolume ?? defaultIsMountedVolume;
+  if (!checkMounted(volumePath, volumesRoot)) {
+    throw new SecurityError(
+      `Access denied: "${inputPath}" targets an unmounted or non-existent volume (${volumePath})`,
+    );
+  }
+}
+
 // One check per tool call or directory walk: sensitive paths, and dedicated
 // gateway browser profiles wherever the process that claimed them put them.
 export function protectedPathCheck(configDir: string): (path: string) => boolean {
@@ -169,7 +272,8 @@ export function protectedPathCheck(configDir: string): (path: string) => boolean
   const inBrowserProfile = dedicatedProfileCheck();
   const caseInsensitive = process.platform === "win32" || process.platform === "darwin";
   return (path) => deniedPaths.some((denied) => isPathInside(path, denied, process.platform, caseInsensitive))
-    || inBrowserProfile(path);
+    || inBrowserProfile(path)
+    || getDarwinVolumesDeniedReason(path) !== null;
 }
 
 export interface ResolveSafePathOptions {
@@ -177,6 +281,7 @@ export interface ResolveSafePathOptions {
   configDir?: string;
   readonlyRoots?: readonly string[];
   requireWrite?: boolean;
+  volumesPolicy?: DarwinVolumesPolicyOptions;
 }
 
 function normalizedRootLength(root: string): number {
@@ -278,10 +383,14 @@ function resolveTargetPath(
 
 export function assertApprovedPath(
   canonicalTarget: string,
-  policy: { readonly roots: readonly string[]; readonly deniedPaths: readonly string[] },
+  policy: {
+    readonly roots: readonly string[];
+    readonly deniedPaths: readonly string[];
+    readonly volumesPolicy?: DarwinVolumesPolicyOptions;
+  },
   inputPath = canonicalTarget,
 ): void {
-  const { roots, deniedPaths } = policy;
+  const { roots, deniedPaths, volumesPolicy } = policy;
   if (roots.length === 0) {
     throw new SecurityError("No allowed workspace roots configured");
   }
@@ -309,6 +418,7 @@ export function assertApprovedPath(
   if (dedicatedProfileCheck()(canonicalTarget)) {
     throw new SecurityError(`Access denied: "${inputPath}" points to a dedicated browser profile`);
   }
+  assertDarwinVolumesPolicy(canonicalTarget, inputPath, volumesPolicy);
 }
 
 export function resolveSafePath(
@@ -339,7 +449,11 @@ export function resolveSafePath(
   );
 
   const configDir = options.configDir ?? join(homedir(), ".config", "gemination");
-  assertApprovedPath(canonicalTarget, { roots: allRoots, deniedPaths: getSensitiveDeniedPaths(configDir) }, inputPath);
+  assertApprovedPath(
+    canonicalTarget,
+    { roots: allRoots, deniedPaths: getSensitiveDeniedPaths(configDir), volumesPolicy: options.volumesPolicy },
+    inputPath,
+  );
   if (options.requireWrite && !isPathWritable(canonicalTarget, roots, readonlyRoots)) {
     throw new SecurityError(`Write access denied: "${inputPath}" is inside a read-only workspace root`);
   }
@@ -352,13 +466,14 @@ export function resolveSafePath(
 const SELF_SERVICE_STOP_REASON =
   "Stopping or unloading the Gemination service from inside Gemination kills this server before it can come back. Restart it in place instead: `launchctl kickstart -k gui/$(id -u)/com.gemination.agent` (macOS) or `systemctl --user restart gemination` (Linux).";
 
+// An operand of `rm` ends at `;`, `&` or `|`: the `~` of a later command is not a delete target.
 const CATASTROPHIC_COMMAND_PATTERNS: Array<{ pattern: RegExp; reason: string }> = [
   {
-    pattern: /(^|[;&|\s])(?:[^\s;&|]*\/)?rm\s+[^\n]*(?:-[a-zA-Z]*[rR][a-zA-Z]*f|-[a-zA-Z]*f[a-zA-Z]*[rR]|-[a-zA-Z]*[rR][a-zA-Z]*\s+-[a-zA-Z]*f|-[a-zA-Z]*f[a-zA-Z]*\s+-[a-zA-Z]*[rR]|--recursive\b[^\n]*--force\b|--force\b[^\n]*--recursive\b)[^\n]*(\s+\/+(\*|\s|$)|["']?~\/?["']?(\s|$)|["']?\$\{?HOME\}?\/?["']?(\s|$))/,
+    pattern: /(^|[;&|\s])(?:[^\s;&|]*\/)?rm\s+[^\n;&|]*(?:-[a-zA-Z]*[rR][a-zA-Z]*f|-[a-zA-Z]*f[a-zA-Z]*[rR]|-[a-zA-Z]*[rR][a-zA-Z]*\s+-[a-zA-Z]*f|-[a-zA-Z]*f[a-zA-Z]*\s+-[a-zA-Z]*[rR]|--recursive\b[^\n;&|]*--force\b|--force\b[^\n;&|]*--recursive\b)[^\n;&|]*(\s+\/+(\*|[\s;&|)]|$)|["']?~\/?["']?([\s;&|)]|$)|["']?\$\{?HOME\}?\/?["']?([\s;&|)]|$))/,
     reason: "Catastrophic recursive delete targeting root or home directory",
   },
   {
-    pattern: /(^|[;&|\s])(?:[^\s;&|]*\/)?rm\s+[^\n]*--no-preserve-root\b/,
+    pattern: /(^|[;&|\s])(?:[^\s;&|]*\/)?rm\s+[^\n;&|]*--no-preserve-root\b/,
     reason: "rm --no-preserve-root is blocked",
   },
   {
@@ -395,6 +510,55 @@ const CATASTROPHIC_COMMAND_PATTERNS: Array<{ pattern: RegExp; reason: string }> 
   },
 ];
 
+const CATASTROPHIC_RM_TARGET_PATTERNS = [
+  /^\/[/*]*$/,
+  /^~(?:\/[/*]*)?$/,
+  /^\$\{?HOME\}?(?:\/[/*]*)?$/,
+];
+
+function getCatastrophicRmReason(executable: string, args: readonly string[]): string | null {
+  if (executable !== "rm") return null;
+  let hasRecursive = false;
+  let hasForce = false;
+  let hasNoPreserveRoot = false;
+  let afterDoubleDash = false;
+  const targets: string[] = [];
+
+  for (const arg of args) {
+    if (!afterDoubleDash && arg === "--") {
+      afterDoubleDash = true;
+      continue;
+    }
+    if (!afterDoubleDash && arg.startsWith("--")) {
+      if (arg === "--recursive") hasRecursive = true;
+      else if (arg === "--force") hasForce = true;
+      else if (arg === "--no-preserve-root") hasNoPreserveRoot = true;
+      continue;
+    }
+    if (!afterDoubleDash && arg.startsWith("-") && arg.length > 1) {
+      const flags = arg.slice(1);
+      if (/[rR]/.test(flags)) hasRecursive = true;
+      if (flags.includes("f")) hasForce = true;
+      continue;
+    }
+    targets.push(arg);
+  }
+
+  if (hasNoPreserveRoot) {
+    return "rm --no-preserve-root is blocked";
+  }
+  if (hasRecursive && hasForce) {
+    for (const target of targets) {
+      if (CATASTROPHIC_RM_TARGET_PATTERNS.some((re) => re.test(target))) {
+        return "Catastrophic recursive delete targeting root or home directory";
+      }
+    }
+  }
+  return null;
+}
+
+const GIT_MESSAGE_VALUE_RE = /(\s(?:-[a-zA-Z]*m|--message)(?:=|\s*))(?:"(?:[^"\\]|\\[\s\S])*"|'[^']*')/g;
+
 const POWER_COMMANDS = new Set(["shutdown", "shutdown.exe", "reboot", "halt", "poweroff"]);
 const SHELL_PREFIX_KEYWORDS = new Set([
   "if",
@@ -420,6 +584,9 @@ const WRAPPER_VALUE_FLAGS: Record<string, ReadonlySet<string>> = {
   exec: new Set(["-a"]),
 };
 const SUDO_SHORT_VALUE_CHARS = new Set(["u", "g", "C", "h", "p", "r", "t", "T", "U", "R", "D"]);
+// `${HOME}`, `{}` and `{a,b}` are part of a word. Other braces group commands, and one that could
+// hold a quote or a substitution is split so that nothing inside it goes unchecked.
+const WORD_BRACES_RE = /\$\{\w+\}|\{(?:[^\s{}()'"`$;&|]*(?:,|\.\.)[^\s{}()'"`$;&|]*)?\}/y;
 
 function collectRawSegments(
   input: string,
@@ -530,6 +697,16 @@ function collectRawSegments(
       i = collectRawSegments(input, i + 2, true, segments);
       buf += "$(...)";
       continue;
+    }
+
+    if (ch === "{" || (ch === "$" && input[i + 1] === "{")) {
+      WORD_BRACES_RE.lastIndex = i;
+      const braces = WORD_BRACES_RE.exec(input)?.[0];
+      if (braces) {
+        buf += braces;
+        i += braces.length;
+        continue;
+      }
     }
 
     if (ch === "`") {
@@ -839,18 +1016,36 @@ function isSelfServiceStopInvocation(executable: string, args: readonly string[]
   return false;
 }
 
-function classifyCommandSafety(command: string, depth = 0): "power" | "self_service_stop" | null {
+function classifyCommandSafety(command: string, depth = 0): string | null {
   if (depth > 4) return null;
   const segments: string[] = [];
   collectRawSegments(command, 0, false, segments);
-  for (const segment of segments) {
-    const parsed = parseSegmentCommand(segment);
+  const commands = segments.map((segment) => ({ segment, parsed: parseSegmentCommand(segment) }));
+
+  // The patterns read the whole text because the parser cannot see everything that runs: `xargs rm`,
+  // PowerShell parentheses, or the lines after an apostrophe in a comment. Only a git message is left
+  // out. One with a command substitution no longer equals its segment, so it stays.
+  let text = command;
+  for (const { segment, parsed } of commands) {
+    if (parsed?.executable === "git") {
+      text = text.replace(segment, () => segment.replace(GIT_MESSAGE_VALUE_RE, "$1"));
+    }
+  }
+  for (const rule of CATASTROPHIC_COMMAND_PATTERNS) {
+    if (rule.pattern.test(text)) return rule.reason;
+  }
+
+  for (const { parsed } of commands) {
     if (!parsed) continue;
+    const rmReason = getCatastrophicRmReason(parsed.executable, parsed.args);
+    if (rmReason) {
+      return rmReason;
+    }
     if (POWER_COMMANDS.has(parsed.executable)) {
-      return "power";
+      return "System power/reboot commands are blocked";
     }
     if (isSelfServiceStopInvocation(parsed.executable, parsed.args)) {
-      return "self_service_stop";
+      return SELF_SERVICE_STOP_REASON;
     }
     const inlineScript = extractShellInlineScript(parsed.executable, parsed.args);
     if (inlineScript) {
@@ -870,17 +1065,9 @@ export function checkCommandSafety(command: string): void {
     throw new SecurityError("Command contains NUL byte");
   }
   const flattened = trimmed.replace(/\\\r?\n/g, "").replace(/`\r?\n/g, " ");
-  for (const rule of CATASTROPHIC_COMMAND_PATTERNS) {
-    if (rule.pattern.test(trimmed) || rule.pattern.test(flattened)) {
-      throw new SecurityError(`Blocked dangerous command: ${rule.reason}`);
-    }
-  }
-  const hit = classifyCommandSafety(trimmed) ?? classifyCommandSafety(flattened);
-  if (hit === "power") {
-    throw new SecurityError("Blocked dangerous command: System power/reboot commands are blocked");
-  }
-  if (hit === "self_service_stop") {
-    throw new SecurityError(`Blocked dangerous command: ${SELF_SERVICE_STOP_REASON}`);
+  const reason = classifyCommandSafety(trimmed) ?? classifyCommandSafety(flattened);
+  if (reason) {
+    throw new SecurityError(`Blocked dangerous command: ${reason}`);
   }
 }
 
