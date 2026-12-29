@@ -30,7 +30,6 @@ const ASIDE_PER_IMAGE_TIMEOUT_MS = 15_000;
 const ASIDE_PER_CHUNK_TIMEOUT_MS = 3_000;
 const ASIDE_MAX_TIMEOUT_MS = 600_000;
 const ASIDE_CLEANUP_TIMEOUT_MS = 5_000;
-const MARKER_TAIL_PREVIEW_CHARS = 120;
 const MAX_BASE64_TRANSFER_CHARS = Math.ceil((MAX_CHAT_IMAGE_BYTES * 4) / 3) + 512;
 const SHA256_HEX_RE = /^[a-fA-F0-9]{64}$/;
 
@@ -75,12 +74,7 @@ export interface AsideExtractorDeps {
 
 export type MarkedJsonParseResult<T> =
   | { readonly ok: true; readonly data: T }
-  | {
-      readonly ok: false;
-      readonly reason: string;
-      readonly payloadLength: number;
-      readonly markerTail: string;
-    };
+  | { readonly ok: false; readonly reason: string; readonly payloadLength: number };
 
 export function computeAsideTimeoutBudgetMs(params: {
   readonly waitMs: number;
@@ -93,37 +87,33 @@ export function computeAsideTimeoutBudgetMs(params: {
   return Math.min(base + imageBudget + chunkBudget, ASIDE_MAX_TIMEOUT_MS);
 }
 
+// The reason reaches the MCP client and audit.jsonl. A payload holds chat text and image data, and a
+// JSON parse error can quote it, so the reason gives only the step that failed and the length.
 export function parseMarkedJson<T>(
   rawText: string,
   marker: string,
   schema: z.ZodType<T>,
   contextLabel: string,
 ): MarkedJsonParseResult<T> {
+  const failure = (problem: string, payloadLength: number): MarkedJsonParseResult<T> => ({
+    ok: false,
+    reason: `${contextLabel}: ${problem} (payloadLen=${payloadLength})`,
+    payloadLength,
+  });
   const markerIdx = rawText.lastIndexOf(marker);
-  if (markerIdx === -1) {
-    const tail = rawText.slice(-MARKER_TAIL_PREVIEW_CHARS);
-    return {
-      ok: false,
-      reason: `${contextLabel}: marker ${marker} missing (payloadLen=${rawText.length}, tail=${JSON.stringify(tail)})`,
-      payloadLength: rawText.length,
-      markerTail: tail,
-    };
-  }
+  if (markerIdx === -1) return failure(`marker ${marker} missing`, rawText.length);
+
   const jsonLine = rawText.slice(markerIdx + marker.length).split(/\r?\n/, 1)[0] ?? "";
-  const tail = jsonLine.slice(-MARKER_TAIL_PREVIEW_CHARS);
+  let parsed: unknown;
   try {
-    const parsed = JSON.parse(jsonLine);
-    const validated = schema.parse(parsed);
-    return { ok: true, data: validated };
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    return {
-      ok: false,
-      reason: `${contextLabel}: JSON parse failed (${message}); payloadLen=${jsonLine.length}, tail=${JSON.stringify(tail)}`,
-      payloadLength: jsonLine.length,
-      markerTail: tail,
-    };
+    parsed = JSON.parse(jsonLine);
+  } catch {
+    return failure("JSON parse failed", jsonLine.length);
   }
+  const validated = schema.safeParse(parsed);
+  return validated.success
+    ? { ok: true, data: validated.data }
+    : failure("JSON fields do not match", jsonLine.length);
 }
 
 export function findAsideBinary(): string | null {
@@ -371,7 +361,7 @@ export async function extractViaAside(
           break;
         }
         if (nextChunk.sha256 && nextChunk.sha256.toLowerCase() !== expectedSha256) {
-          chunkError = `Aside image #${meta.index} SHA-256 header changed mid-stream (expected ${expectedSha256}, got ${nextChunk.sha256})`;
+          chunkError = `Aside image #${meta.index} SHA-256 header changed mid-stream at offset=${receivedLen}/${first.totalLen}`;
           break;
         }
         parts.push(nextChunk.chunk);
