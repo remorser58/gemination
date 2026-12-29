@@ -167,7 +167,7 @@ bun run gui
 | --- | --- | --- |
 | `local_info` | 查詢主機 OS／架構、允許根目錄（`roots`／`readonlyRoots`）、功能旗標、執行中程序數 | 讀取 |
 | `list_directory` | 查詢允許根目錄內的目錄清單（`recursive`、`maxDepth`、`limit`） | 讀取 |
-| `read_file` | 讀取 UTF-8 文字檔的行範圍（自動阻擋二進位與超大檔案） | 讀取 |
+| `read_file` | 讀取 UTF-8 文字檔的行範圍（自動阻擋二進位與超大檔案；在 macOS 上，只存在 iCloud 的檔案會先下載，最多重試 8 秒） | 讀取 |
 | `write_file` | 建立、覆寫、追加檔案（`--read-only` 時阻擋） | 寫入 |
 | `edit_file` | 精確替換文字區塊（支援 `replaceAll`） | 寫入 |
 | `undo_file` | 還原 `write_file`·`edit_file`·`trash_file`·`move_file` 變更前的快照、取消已建立檔案的刪除，並查詢收據 | 寫入 |
@@ -197,9 +197,9 @@ bun run gui
 2. **OAuth 2.1 ＋ 一次性擁有者 PIN 同意**：所有 `/mcp` 呼叫都需要有效的 Bearer 權杖，瀏覽器同意時需以 `scrypt` ＋ `timingSafeEqual` 驗證的一次性 PIN（核准後立即作廢並輪替，全域 5 次／5 分鐘失敗鎖定）。
 3. **權杖／機密雜湊儲存**：`~/.config/gemination/state.json`（`0600`）不儲存原始權杖、PIN 或機密，只記錄雜湊。
 4. **Redirect URI 白名單**：DCR 與授權請求只允許 Google 官方 OAuth 重導主機（`oauth-redirect.googleusercontent.com`、`oauth-redirect-sandbox.googleusercontent.com`、`oauth-redirect-test.googleusercontent.com`、`vertexaisearch.cloud.google.com`）與本機測試位址（`127.0.0.1`、`localhost`），含片段（`#`）或 userinfo 的 URI 一律拒絕。
-5. **工作區隔離 ＋ 懸空符號連結與敏感路徑阻擋**：以 `lstatSync`·`readlinkSync`·`realpathSync` 阻擋利用損壞符號連結的逃逸，並阻擋 `~/.ssh`、`~/.gnupg`、`~/.aws`、`~/.kube`、`~/.docker`、`~/.npmrc`、`~/.netrc`、`~/.git-credentials`、`~/.config/{gh,gcloud,gemination}`、`~/Library/Keychains` 與 Chrome 使用者資料的存取。
+5. **工作區隔離 ＋ 懸空符號連結與敏感路徑阻擋**：以 `lstatSync`·`readlinkSync`·`realpathSync` 阻擋利用損壞符號連結的逃逸，並阻擋 `~/.ssh`、`~/.gnupg`、`~/.aws`、`~/.kube`、`~/.docker`、`~/.npmrc`、`~/.netrc`、`~/.git-credentials`、`~/.config/{gh,gcloud,gemination}`、`~/Library/Keychains` 與 Chrome 使用者資料的存取。在 macOS 上，`/Volumes` 底下只能開啟實際掛載的磁碟區；`Macintosh HD`、`Recovery`、`Preboot`、`VM` 磁碟區，以及任何磁碟區內的 Time Machine 備份（`*.backupdb`、`.timemachine`）與各使用者的 `.ssh`、`.aws`、鑰匙圈、Gemination 設定資料夾都會被阻擋。
 6. **最小權限旗標與注意事項**：`checkCommandSafety` 是防止誤觸破壞性指令的護欄，並非 OS 層級沙箱。處理不受信任的儲存庫時，建議使用**安全模式（`--read-only --no-shell`）**。在 `--no-shell` 模式下，除 `rg`／`git` 以外的外部執行選項會被阻擋，Git 會作為儲存庫資訊讀取的檔案寫入也會被阻擋。範圍包含 `.git` 資料夾內的檔案（`config`·`hooks`·`commondir`·`info/attributes` 等）、`.git` 檔案，以及寫入後 Git 會辨識為儲存庫的資料夾（`HEAD` 與 `objects`·`refs`，或 `HEAD` 與 `commondir`，不考慮檔案／資料夾型態）內的檔案；名稱比對忽略大小寫與 NTFS 資料流標記。`git_inspect` 不論模式，都不會執行儲存庫設定（本機／工作樹範圍及其包含的檔案）中定義的篩選指令（`filter.<名稱>.clean`·`smudge`·`process`），而若有無法讀取名稱的篩選器，則不進行檢查。全域／系統設定的篩選器（例如 Git LFS）仍會套用。
-7. **稽核記錄與立即撤銷**：所有工具呼叫都會在機密遮罩後記錄到 `~/.config/gemination/audit.jsonl`，並可用 `bun run revoke` 或 UI 立即撤銷所有有效權杖。
+7. **稽核記錄與立即撤銷**：所有工具呼叫都會在機密遮罩後記錄到 `~/.config/gemination/audit.jsonl`（失敗的呼叫會附上原因），並可用 `bun run revoke` 或 UI 立即撤銷所有有效權杖。
 
 ---
 
