@@ -178,6 +178,8 @@ bun run repl
 
 어느 폴더에서나 쓰려면 `bun run install-cli --json`을 실행하고 출력된 설치 폴더를 `PATH`에 추가하세요. Windows에는 `gemi.cmd`와 `gemination.cmd`가 설치됩니다. 이후 `gemi status --json`과 `gemi ask`를 쓸 수 있습니다. 제거할 때는 `bun run install-cli --uninstall`을 실행합니다. [CLI 옵션과 종료 코드](skills/gemination-cli/SKILL.md)에 자동화 예시가 있습니다.
 
+Windows의 `.cmd` 명령에 `%TEMP%` 같은 문구를 인수로 넘기면 `cmd.exe`가 실제 환경 변수 값으로 바꿀 수 있습니다. 문구를 그대로 보내려면 저장소 폴더에서 PowerShell로 `bun .\src\cli.ts ask '%TEMP%의 의미는?'`을 실행하세요. 여러 줄이나 특수문자가 섞인 질문은 UTF-8 표준 입력으로 `bun .\src\cli.ts ask -`에 전달하세요.
+
 ### API와 코딩 도구 연결
 
 브라우저 게이트웨이의 기본 주소는 `http://127.0.0.1:8083/v1`입니다. `--port`로 변경할 수 있습니다. 클라이언트에서는 `--base-url` 또는 `GEMINATION_PROVIDER_BASE_URL`로 주소를 지정합니다.

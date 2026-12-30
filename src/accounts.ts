@@ -475,6 +475,7 @@ export function createAccount(
     }
   }
 
+  ensureDirSecure(baseDir);
   ensureDirSecure(getProfilesRoot(baseDir));
   ensureDirSecure(configDir);
   // New accounts inherit the base workspace roots so every account serves the same work.
@@ -539,6 +540,7 @@ export function removeAccount(baseDir: string, name: string): { removed: boolean
   if (!existsSync(configDir)) {
     throw new Error(`Unknown account "${trimmed}".`);
   }
+  ensureDirSecure(baseDir);
   rmSync(configDir, { recursive: true, force: true });
 
   const file = readAccountsFile(baseDir);
