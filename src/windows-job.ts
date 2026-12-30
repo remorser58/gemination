@@ -12,6 +12,16 @@ const kernel = process.platform === "win32" ? dlopen("kernel32.dll", {
 }).symbols : undefined;
 
 const jobs = new WeakMap<object, bigint>();
+const launcher = [process.execPath, "--no-env-file", import.meta.path];
+const jobPrefix = "Local\\Gemination-";
+
+// CreateProcessW counts UTF-16 units including separators and the trailing NUL.
+// The launcher paths and Base64 command have no embedded quotes. Allow a pair
+// around each argument, including the job name ending in a UUID.
+export function fitsEncodedWindowsJob(command: readonly string[]): boolean {
+  const jobNameLength = jobPrefix.length + 36;
+  return [...launcher, ...command].reduce((size, arg) => size + arg.length + 3, jobNameLength + 3) <= 32_767;
+}
 
 export function closeWindowsJob(child: object) {
   const job = jobs.get(child);
@@ -27,7 +37,7 @@ export function spawnOwned<
   const Err extends Bun.SpawnOptions.Readable = "inherit",
 >(command: string[], options: Bun.SpawnOptions.SpawnOptions<In, Out, Err>) {
   if (!kernel) return Bun.spawn(command, options);
-  const name = "Local\\Gemination-" + crypto.randomUUID();
+  const name = jobPrefix + crypto.randomUUID();
   const job = kernel.CreateJobObjectW(null, Buffer.from(name + "\0", "utf16le"));
   if (!job) throw new Error("Windows could not create an isolated process job");
   try {
@@ -38,7 +48,7 @@ export function spawnOwned<
     if (!kernel.SetInformationJobObject(job, extendedLimitInformation, limits, limits.byteLength)) {
       throw new Error("Windows could not enforce process tree cleanup");
     }
-    const child = Bun.spawn([process.execPath, "--no-env-file", import.meta.path, name, ...command], options);
+    const child = Bun.spawn([...launcher, name, ...command], options);
     jobs.set(child, job);
     const release = () => closeWindowsJob(child);
     void child.exited.then(release, release);

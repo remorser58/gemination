@@ -208,13 +208,18 @@ bun run repl
 
 Google API를 사용하는 별도 기능입니다. `GEMINI_API_KEY`에는 Google 키를 넣습니다. 유료 실행은 비용을 확인한 후 `GEMINATION_AGENTS_ALLOW_PAID=1`로 허용하세요. 로컬 API 서버에는 Google 키와 다른 `GEMINATION_AGENTS_API_KEY`가 필요합니다.
 
+서버의 기본 에이전트를 바꾸려면 `agents list`에서 ID를 확인한 뒤 **서버를 실행할 터미널에서** `GEMINATION_AGENT_ID`를 설정하세요. `agents serve`를 시작하기 전에 설정해야 합니다.
+
 ```sh
 bun run src/cli.ts agents templates
 bun run src/cli.ts agents list
 bun run src/cli.ts agents serve
 ```
 
-기본 주소는 `http://127.0.0.1:8084/v1`입니다. 두 번째 터미널에서 로컬 에이전트 키를 설정하고 `bun run status --agent --json`으로 확인합니다. `GEMINATION_AGENT_ID`를 지정하거나 사용할 에이전트를 모델 ID로 선택한 뒤 `bun run ask --agent`로 요청할 수 있습니다.
+기본 주소는 `http://127.0.0.1:8084/v1`입니다. 두 번째 터미널에는 서버와 같은 `GEMINATION_AGENTS_API_KEY`를 설정하고 `bun run status --agent --json`으로 연결을 확인하세요.
+
+- 서버 기본값을 쓰려면 `bun run ask --agent "질문"`을 실행하세요.
+- 이번 요청에만 다른 에이전트를 쓰려면 `bun run ask --agent -m "gemini-agents:<agent-id>" "질문"`에서 `<agent-id>`를 실제 ID로 바꾸세요.
 
 비동기 실행은 `agents run`이 반환한 ID를 보관하세요. `agents status`와 `agents cancel`에 같은 ID를 사용합니다. `--local-mcp`로 내 PC 도구를 제공하려면 외부에서 접근할 수 있는 HTTPS MCP 주소와 권한 설정이 필요합니다. [에이전트 실행과 Bot Hub 연결](docs/agent-track.md)에서 비용, 승인, 취소 조건을 확인하세요.
 

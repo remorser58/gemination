@@ -1,7 +1,7 @@
 import { dlopen, FFIType } from "bun:ffi";
 import { existsSync, readdirSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
-import { closeWindowsJob } from "./windows-job.ts";
+import { closeWindowsJob, fitsEncodedWindowsJob } from "./windows-job.ts";
 
 // macOS SDK <sys/resource.h>
 const IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES = 3;
@@ -88,13 +88,24 @@ export function getWindowsPowerShellBinary(): string | null {
 export function resolveShellCommand(
   command: string,
   platform: SupportedPlatform = process.platform,
+  childEnv?: NodeJS.ProcessEnv,
 ): string[] {
   if (platform === "win32") {
     const shell = Bun.which("pwsh") ?? getWindowsPowerShellBinary();
     if (shell) {
       // Windows PowerShell otherwise uses the console code page for redirected output.
-      const script = "[Console]::OutputEncoding = $OutputEncoding = [Text.UTF8Encoding]::new($false)\n" + command;
-      return [shell, "-NoProfile", "-NonInteractive", "-OutputFormat", "Text", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")];
+      const encoding = "[Console]::OutputEncoding = $OutputEncoding = [Text.UTF8Encoding]::new($false)";
+      const args = [shell, "-NoProfile", "-NonInteractive", "-OutputFormat", "Text"];
+      const encoded = (body: string) => [...args, "-EncodedCommand", Buffer.from(encoding + "\n" + body, "utf16le").toString("base64")];
+      const argv = encoded(command);
+      if (fitsEncodedWindowsJob(argv)) return argv;
+      if (!childEnv) return [...args, "-Command", encoding + ";", command];
+
+      // Both the Bun job launcher and PowerShell need a short command line.
+      // Use the per-spawn environment, leaving stdin available to the command.
+      const key = "GEMINATION_SCRIPT_" + crypto.randomUUID().replaceAll("-", "");
+      childEnv[key] = command;
+      return encoded(`$${key} = [ScriptBlock]::Create($env:${key})\n$env:${key} = $null\n. $${key}`);
     }
     const comspec = process.env.ComSpec?.trim() || "cmd.exe";
     return [comspec, "/d", "/s", "/c", command];

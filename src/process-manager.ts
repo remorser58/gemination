@@ -312,11 +312,12 @@ export class ProcessManager {
     this.pruneFinishedIfFull();
     const id = `proc_${randomBytes(6).toString("hex")}`;
     const useProcessGroup = process.platform !== "win32";
-    const proc = spawnOwned(resolveShellCommand(command), {
+    const env = buildSanitizedChildEnv();
+    const proc = spawnOwned(resolveShellCommand(command, process.platform, env), {
       cwd,
       stdout: "pipe",
       stderr: "pipe",
-      env: buildSanitizedChildEnv(),
+      env,
       detached: useProcessGroup,
     });
 

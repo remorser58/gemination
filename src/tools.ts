@@ -456,10 +456,11 @@ async function runSimpleShell(
   timedOut: boolean;
   durationMs: number;
 }> {
+  const env = buildSanitizedChildEnv();
   return runBoundedSubprocess(
-    resolveShellCommand(command),
+    resolveShellCommand(command, process.platform, env),
     cwd,
-    buildSanitizedChildEnv(),
+    env,
     timeoutMs,
     maxOutputBytes,
   );

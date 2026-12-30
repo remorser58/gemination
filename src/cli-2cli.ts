@@ -1205,6 +1205,9 @@ function runInstallCli(subArgs: readonly string[], io: TwoCliIo): TwoCliExitCode
     return EXIT_CODE.OK;
   }
 
+  if (windows && /%[^%]+%/.test(binDir)) {
+    throw new Cli2UsageError("PowerShell expands %NAME% in the launcher path before running it. Choose another directory with --bin-dir.");
+  }
   mkdirSync(binDir, { recursive: true });
   const legacy = targets.filter(name => assertOwnedOrAbsent(join(binDir, name)) && !shimNames.includes(name));
   const cliEntry = resolve(dirname(fileURLToPath(import.meta.url)), "cli.ts");
