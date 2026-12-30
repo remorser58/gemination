@@ -206,9 +206,6 @@ func TestJournalDispatchWriteFailureStopsBeforeBrowser(t *testing.T) {
 }
 
 func TestIdempotencyFinalCommitFailureWithholdsCallsAndPreservesPending(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("fixture moves a directory holding an open journal lock; Windows denies that rename")
-	}
 	for _, stream := range []bool{false, true} {
 		t.Run(fmt.Sprintf("stream=%t", stream), func(t *testing.T) {
 			release := make(chan struct{})
@@ -260,15 +257,26 @@ func TestIdempotencyFinalCommitFailureWithholdsCallsAndPreservesPending(t *testi
 			}
 			// Make only the final journal publication fail, without depending on
 			// UID/chmod semantics or introducing a production fault-injection hook.
-			// The real encrypted pending marker remains intact in the moved dir.
+			// Windows denies moving a locked directory. Hold the pending file open
+			// without delete sharing there, preventing its atomic replacement.
 			displaced := journal.dir + ".fixture-unavailable"
-			if err := os.Rename(journal.dir, displaced); err != nil {
+			var held *os.File
+			if runtime.GOOS == "windows" {
+				held, err = os.Open(filepath.Join(journal.dir, name))
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.Rename(journal.dir, displaced); err != nil {
 				t.Fatal(err)
 			}
 			active, blocker := true, false
 			restore := func() error {
 				if !active {
 					return nil
+				}
+				if held != nil {
+					active = false
+					return held.Close()
 				}
 				if blocker {
 					if err := os.Remove(journal.dir); err != nil {
@@ -287,10 +295,12 @@ func TestIdempotencyFinalCommitFailureWithholdsCallsAndPreservesPending(t *testi
 					t.Errorf("restore journal: %v", err)
 				}
 			}()
-			if err := os.WriteFile(journal.dir, []byte("fixture journal outage"), 0o600); err != nil {
-				t.Fatal(err)
+			if held == nil {
+				if err := os.WriteFile(journal.dir, []byte("fixture journal outage"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				blocker = true
 			}
-			blocker = true
 			releaseGate()
 			var first result
 			select {

@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -497,7 +498,7 @@ func TestAnUnreadableGoogleCooldownRecordStopsSending(t *testing.T) {
 }
 
 func TestGoogleCooldownHoldsInMemoryWhenTheRecordCannotBeWritten(t *testing.T) {
-	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+	if os.Geteuid() == 0 {
 		t.Skip("needs a directory the test user cannot write")
 	}
 	g := startTestGateway(t, driverPlan{Reply: "unused", ExitCode: driverSorryExit})
@@ -505,7 +506,11 @@ func TestGoogleCooldownHoldsInMemoryWhenTheRecordCannotBeWritten(t *testing.T) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(dir, 0o500); err != nil {
+	if runtime.GOOS == "windows" {
+		if out, err := exec.Command("icacls", dir, "/deny", "*S-1-1-0:(WD)").CombinedOutput(); err != nil {
+			t.Fatalf("deny file creation: %v %s", err, out)
+		}
+	} else if err := os.Chmod(dir, 0o500); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.Chmod(dir, 0o700) })

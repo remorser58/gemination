@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"testing"
@@ -36,10 +37,19 @@ func TestMemoryDarwinSystemAliasPolicy(t *testing.T) {
 	}
 }
 
-func TestMemoryRejectsLinkedStateRootsAndParents(t *testing.T) {
+func linkFixtureDirectory(t *testing.T, target, link string) {
+	t.Helper()
 	if runtime.GOOS == "windows" {
-		t.Skip("creating a Windows symbolic link requires additional privileges")
+		// Junctions exercise directory reparse points without requiring Developer Mode.
+		if out, err := exec.Command(os.Getenv("ComSpec"), "/d", "/c", "mklink", "/j", link, target).CombinedOutput(); err != nil {
+			t.Fatalf("create junction: %v %s", err, out)
+		}
+	} else if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
 	}
+}
+
+func TestMemoryRejectsLinkedStateRootsAndParents(t *testing.T) {
 	for _, name := range []string{"state", "var", "tmp"} {
 		t.Run(name, func(t *testing.T) {
 			root := t.TempDir()
@@ -48,9 +58,7 @@ func TestMemoryRejectsLinkedStateRootsAndParents(t *testing.T) {
 				t.Fatal(err)
 			}
 			link := filepath.Join(root, name)
-			if err := os.Symlink(target, link); err != nil {
-				t.Fatal(err)
-			}
+			linkFixtureDirectory(t, target, link)
 			for _, stateDir := range []string{link, filepath.Join(link, "nested-state")} {
 				store := newMemoryStore(stateDir, memoryTestKey)
 				_, err := store.append(context.Background(), "s", []memoryEvent{memoryFixtureEvent(t, "one", "user", "private evidence")})
