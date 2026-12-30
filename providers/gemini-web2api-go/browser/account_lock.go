@@ -20,7 +20,7 @@ func browserAccountLockPath(account string) (string, error) {
 }
 
 func (d browserDriver) acquireAccount() (*os.File, error) {
-	if err := os.MkdirAll(filepath.Dir(d.accountLock), 0o700); err != nil {
+	if err := createStateDir(filepath.Dir(d.accountLock)); err != nil {
 		return nil, err
 	}
 	// Never unlink the lock: a child or another gateway can still hold the inode.

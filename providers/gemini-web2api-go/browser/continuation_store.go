@@ -107,7 +107,7 @@ func writeJSONAtomic(path string, value any) error {
 		return fmt.Errorf("encode state: %w", err)
 	}
 	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := createStateDir(dir); err != nil {
 		return fmt.Errorf("create state dir: %w", err)
 	}
 	tmp, err := os.CreateTemp(dir, ".state-*")

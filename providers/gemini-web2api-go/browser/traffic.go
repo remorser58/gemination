@@ -181,7 +181,7 @@ func writeGoogleCooldown(path string, record googleCooldownRecord) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	if err := createStateDir(filepath.Dir(path)); err != nil {
 		return err
 	}
 	file, err := os.CreateTemp(filepath.Dir(path), ".cooldown-*")

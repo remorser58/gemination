@@ -64,14 +64,14 @@ func (j requestJournal) acquire() (*os.File, error) {
 	if j.dir == "" {
 		return nil, errors.New("request journal has no state directory")
 	}
-	if err := os.MkdirAll(j.dir, 0o700); err != nil {
+	if err := createStateDir(j.dir); err != nil {
 		return nil, err
 	}
 	info, err := os.Lstat(j.dir)
 	if err != nil || !info.IsDir() {
 		return nil, errors.New("request journal must be a regular directory")
 	}
-	if runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0 {
+	if !privateStatePath(j.dir, info) {
 		return nil, errors.New("request journal must be private")
 	}
 	// One permanent lock per account/API-key namespace bounds lock files and
