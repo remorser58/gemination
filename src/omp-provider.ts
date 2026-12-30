@@ -16,6 +16,7 @@ import { parseDocument } from "yaml";
 import { z } from "zod";
 import { renderOmpMemoryExtension } from "./omp-memory";
 import { browserTransportSource } from "./omp-transport";
+import { protectWindowsPath } from "./windows-private.ts";
 
 const MODELS_FILENAMES = ["models.yml", "models.yaml", "models.json"] as const;
 const EXTENSION_FILENAME = "gemination-provider.js";
@@ -227,6 +228,7 @@ function publishExtension(path: string, content: string): void {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const stage = mkdtempSync(join(dir, ".gemination-provider-"));
   try {
+    if (process.platform === "win32") protectWindowsPath(stage);
     const stagedPath = join(stage, "provider");
     writeFileSync(stagedPath, content, { encoding: "utf8", mode: 0o600, flag: "wx" });
     try {
