@@ -18,10 +18,11 @@ func TestPrivateGatewayStateOnWindows(t *testing.T) {
 	store := newMemoryStore(root, memoryTestKey)
 	mustMemoryAppend(t, store, "s", memoryFixtureEvent(t, "entry", "user", "evidence"))
 	events := filepath.Join(store.sessionDir("s"), "events.log")
-	const script = `(Get-Acl -LiteralPath $env:TARGET).GetAccessRules($true,$true,[System.Security.Principal.SecurityIdentifier]) | ForEach-Object { $_.IdentityReference.Value }`
+	const script = `$ErrorActionPreference='Stop'; $acl = if ([IO.Directory]::Exists($env:TARGET)) { [IO.Directory]::GetAccessControl($env:TARGET) } else { [IO.File]::GetAccessControl($env:TARGET) }; $acl.GetAccessRules($true,$true,[System.Security.Principal.SecurityIdentifier]) | ForEach-Object { $_.IdentityReference.Value }`
 	for _, path := range []string{store.dir, store.sessionDir("s"), events} {
 		cmd := exec.Command("powershell", "-NoProfile", "-Command", script)
-		cmd.Env = append(os.Environ(), "TARGET="+path)
+		cmd.Dir = filepath.Dir(path)
+		cmd.Env = append(os.Environ(), "TARGET="+filepath.Base(path))
 		out, err := cmd.CombinedOutput()
 		if err != nil || len(out) == 0 || strings.Contains(string(out), "S-1-1-0") {
 			t.Fatalf("private access on %s: %v %s", path, err, out)

@@ -79,7 +79,7 @@ if (process.platform === "win32") describe("native Windows", () => {
     atomicWriteFile(file, "{}");
     for (const path of [join(root, "config"), file]) {
       const sids = run(["powershell", "-NoProfile", "-Command",
-        "(Get-Acl -LiteralPath $env:TARGET).GetAccessRules($true,$true,[System.Security.Principal.SecurityIdentifier]) | ForEach-Object { $_.IdentityReference.Value }"], { TARGET: path });
+        "$ErrorActionPreference='Stop'; $acl = if ([IO.Directory]::Exists($env:TARGET)) { [IO.Directory]::GetAccessControl($env:TARGET) } else { [IO.File]::GetAccessControl($env:TARGET) }; $acl.GetAccessRules($true,$true,[System.Security.Principal.SecurityIdentifier]) | ForEach-Object { $_.IdentityReference.Value }"], { TARGET: path });
       expect(sids).not.toBe("");
       expect(sids.split(/\r?\n/)).not.toContain("S-1-1-0");
     }
