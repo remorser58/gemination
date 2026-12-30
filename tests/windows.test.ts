@@ -10,7 +10,12 @@ import { parseProviderPool, prepareProviderPool } from "../src/provider-pool.ts"
 import { writeAgyRelayPluginBundle } from "../src/provider-relay.ts";
 import { AuditLogger } from "../src/security.ts";
 import { getBackgroundServiceStatus, installBackgroundService, uninstallBackgroundService } from "../src/service.ts";
-import { removeMockCliDir } from "./helpers/mock-cli.ts";
+import { makeMockCli, removeMockCliDir } from "./helpers/mock-cli.ts";
+import { dlopen } from "bun:ffi";
+import { startKeepAwake } from "../src/power.ts";
+import { resolveMemoryWriter } from "../src/memory-capture.ts";
+import { expectExclusiveListener } from "./helpers/windows-socket.ts";
+import { expectProcessStopped } from "./helpers/windows-process.ts";
 
 if (process.platform === "win32") describe("native Windows", () => {
   let root: string;
@@ -95,6 +100,52 @@ if (process.platform === "win32") describe("native Windows", () => {
     expect(existsSync(join(outside, "state.json"))).toBe(false);
   });
 
+  test("rotation builds into a target relative to the caller", () => {
+    const target = "output directory";
+    mkdirSync(join(root, "src"));
+    mkdirSync(join(root, "crates", "rotation-core"), { recursive: true });
+    writeFileSync(join(root, "src", "rotation-client.ts"), readFileSync(join(repo, "src", "rotation-client.ts")));
+    makeMockCli(root, "cargo", [
+      'import { mkdirSync, writeFileSync } from "node:fs";',
+      'import { join } from "node:path";',
+      'const dest = join(process.env.CARGO_TARGET_DIR, "release");',
+      'mkdirSync(dest, { recursive: true });',
+      'writeFileSync(join(dest, "rotation-core.exe"), "fixture");',
+    ].join("\n"));
+    const script = 'import { buildRotationCore } from "./src/rotation-client.ts"; console.log(buildRotationCore())';
+    const installed = run([process.execPath, "-e", script], { CARGO_TARGET_DIR: target, PATH: root });
+    expect(readFileSync(installed, "utf8")).toBe("fixture");
+    expect(existsSync(join(root, target, "release", "rotation-core.exe"))).toBe(true);
+  });
+
+  test("sleep inhibition applies to the serving thread and releases cleanly", () => {
+    const kernel = dlopen("kernel32.dll", { SetThreadExecutionState: { args: ["u32"], returns: "u32" } });
+    const continuous = 0x80000000, required = 1;
+    const check = kernel.symbols.SetThreadExecutionState;
+    const before = check(continuous);
+    const awake = startKeepAwake(true);
+    try {
+      expect(awake.active).toBe(true);
+      expect(check(continuous | required) & required).toBe(required);
+      awake.stop();
+      expect(check(continuous) & required).toBe(0);
+    } finally {
+      awake.stop();
+      check(before);
+      kernel.close();
+    }
+  });
+
+  test("memory writer discovery agrees with the native user profile", () => {
+    const home = join(root, "profile");
+    const dir = join(home, ".local", "bin");
+    mkdirSync(dir, { recursive: true });
+    const binary = join(dir, "omation-memory.exe");
+    writeFileSync(binary, "");
+    expect(resolveMemoryWriter({ HOME: root, USERPROFILE: home }).path).toBe(binary);
+    expect(resolveMemoryWriter({ HOME: home, USERPROFILE: home, OMATION_MEMORY_WRITER: "off" })).toEqual({});
+  });
+
   test.each(["powershell", "pwsh"])("%s shell returns UTF-8 for quoted paths", binary => {
     const script = [
       'import { resolveShellCommand } from "./src/platform.ts";',
@@ -121,7 +172,7 @@ if (process.platform === "win32") describe("native Windows", () => {
       expect(result.info.exitCode).toBe(0);
       expect(result.stdoutChunk.trim()).toMatch(/^테스트 \d+$/);
       const id = Number(result.stdoutChunk.trim().split(" ")[1]);
-      run(["powershell", "-NoProfile", "-Command", "if (Get-Process -Id " + id + " -ErrorAction SilentlyContinue) { exit 1 }"]);
+      expectProcessStopped(id);
     } finally { manager.stopAll(); }
   });
 
@@ -131,12 +182,7 @@ if (process.platform === "win32") describe("native Windows", () => {
       audit: new AuditLogger(root), processManager: new ProcessManager() });
     try {
       for (const url of [server.studioBaseUrl, server.localBaseUrl]) {
-        run(["powershell", "-NoProfile", "-Command", [
-          "$ErrorActionPreference='Stop'",
-          "$s = [Net.Sockets.Socket]::new('InterNetwork','Stream','Tcp')",
-          "$s.SetSocketOption('Socket','ReuseAddress',$true)",
-          "try { $s.Bind([Net.IPEndPoint]::new([Net.IPAddress]::Loopback," + new URL(url).port + ")); exit 1 } catch [System.Net.Sockets.SocketException] { if ($_.Exception.NativeErrorCode -notin 10013,10048) { throw } } finally { $s.Dispose() }",
-        ].join("; ")]);
+        expectExclusiveListener(Number(new URL(url).port));
       }
     } finally { await server.stop(); }
   });
@@ -167,7 +213,7 @@ if (process.platform === "win32") describe("native Windows", () => {
       expect(getBackgroundServiceStatus(opts)).toMatchObject({ installed: true, checked: true, loaded: true });
       expect(uninstallBackgroundService(opts).removed).toBe(true);
       expect(getBackgroundServiceStatus(opts).loaded).toBe(false);
-      run(["powershell", "-NoProfile", "-Command", "if (Get-Process -Id " + child.pid + " -ErrorAction SilentlyContinue) { exit 1 }"]);
+      expectProcessStopped(child.pid);
     } finally {
       clearTimeout(timeout);
       watcher.close();

@@ -2,6 +2,8 @@ import { beforeAll, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { open } from "node:fs/promises";
+import { once } from "node:events";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createContext, Script } from "node:vm";
@@ -5992,13 +5994,16 @@ test.each([true, false])("writes only the verified return frame and sends quoted
   }
 });
 
-// The cooldown file is a FIFO, so its read cannot finish until this test writes
-// the record; opening its write side resolves once the driver has opened it.
-test.skipIf(process.platform === "win32")("starts the replacement's freshness second before the host reads the shared cooldown", async () => {
+// Both a Windows named pipe and a POSIX FIFO block the read until the test writes a record.
+test("starts the replacement's freshness second before the host reads the shared cooldown", async () => {
   const dir = mkdtempSync(join(tmpdir(), "gemination-aside-test-"));
-  const cooldownPath = join(dir, "network");
+  const pipe = process.platform === "win32" ? createServer() : undefined;
+  const cooldownPath = pipe ? "\\\\.\\pipe\\gemination-" + crypto.randomUUID() : join(dir, "network");
   try {
-    expect(Bun.spawnSync(["mkfifo", cooldownPath]).exitCode).toBe(0);
+    if (pipe) {
+      pipe.listen(cooldownPath);
+      await once(pipe, "listening");
+    } else expect(Bun.spawnSync(["mkfifo", cooldownPath]).exitCode).toBe(0);
     const aside = await makeMockAside(dir, `(() => {
       let freshUntil;
       return (code, profile, call) => {
@@ -6011,19 +6016,25 @@ test.skipIf(process.platform === "win32")("starts the replacement's freshness se
         return text("GEMINATION_REPLY/1 " + JSON.stringify({ text: String(freshUntil) }));
       };
     })()`);
+    const connected = pipe && once(pipe, "connection", { signal: AbortSignal.timeout(10_000) });
     const running = runDriver(aside, "fixture", true, { cooldownPath });
-    const writer = await open(cooldownPath, "w");
+    const writer = connected ? (await connected)[0] : await open(cooldownPath, "w");
     const opened = Date.now();
     // The record is written on a later millisecond than the driver's open.
     while (Date.now() <= opened) { /* wait for the clock to advance */ }
     const written = Date.now();
-    await writer.write('{"until":"2000-01-01T00:00:00Z"}');
-    await writer.close();
+    const record = '{"until":"2000-01-01T00:00:00Z"}';
+    if (pipe) writer.end(record);
+    else {
+      await writer.write(record);
+      await writer.close();
+    }
     const result = await running;
     expect({ code: result.code, error: result.error }).toEqual({ code: 0, error: "navigations=1" });
     const freshUntil = Number(JSON.parse(result.raw).text);
     expect(freshUntil - 1_000).toBeLessThan(written);
   } finally {
+    pipe?.close();
     await removeMockCliDir(dir);
   }
 });

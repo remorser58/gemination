@@ -17,7 +17,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, toNamespacedPath } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { dedicatedDirectory } from "../src/chromium-settings.ts";
@@ -28,6 +28,7 @@ import { AuditLogger } from "../src/security.ts";
 import { createGeminationMcpServer } from "../src/tools.ts";
 import type { GeminationConfig } from "../src/types.ts";
 import { makeMockCli, prepareMockCli, removeMockCliDir } from "./helpers/mock-cli.ts";
+import { expectProcessStopped } from "./helpers/windows-process.ts";
 
 beforeAll(prepareMockCli, 120_000);
 
@@ -1405,8 +1406,7 @@ console.log("written");`;
     }
   });
 
-  // File symbolic links need a privilege that Windows runners do not grant by default.
-  test.skipIf(process.platform === "win32")("git_inspect declines an index linked outside the approved folder", async () => {
+  test("git_inspect declines an index linked outside the approved folder", async () => {
     const base = realpathSync(workspaceDir);
     const repo = join(base, "linked index checkout");
     const external = join(base, "unapproved index repository");
@@ -1469,11 +1469,10 @@ console.log("written");`;
     }
   });
 
-  // Byte-level config and symbolic links are POSIX fixtures; Windows runners lack file symlinks.
-  test.skipIf(process.platform === "win32")("git_inspect declines a repository filter whose name it cannot decode", async () => {
+  test("git_inspect declines a repository filter whose name it cannot decode", async () => {
     const repo = realpathSync(workspaceDir);
     const markers = mkdtempSync(join(tmpdir(), "gemination-filter-marker-"));
-    const marker = join(markers, "ran");
+    const marker = join(markers, "ran").replaceAll("\\", "/");
     const undecodable = Buffer.from([0xff]);
     try {
       runFixtureGit(repo, "init", "-q", "-b", "main");
@@ -1502,7 +1501,7 @@ console.log("written");`;
 
   // Git reads a split index's entries from the shared index file it names. A case-folding
   // volume opens that name under another case or spelled with `ſ`; elsewhere Git cannot open it.
-  test.skipIf(process.platform === "win32").each(["sharedindex.", "SharedIndex.", "ſharedIndex."])("git_inspect declines a split index whose shared index links outside the repository (%s)", async (prefix) => {
+  test.each(["sharedindex.", "SharedIndex.", "ſharedIndex."])("git_inspect declines a split index whose shared index links outside the repository (%s)", async (prefix) => {
     const base = realpathSync(workspaceDir);
     const repo = join(base, "split index checkout");
     const outside = join(base, "unapproved shared index");
@@ -1556,7 +1555,7 @@ console.log("written");`;
   // Other volumes also fold dotless `ı`, drop zero-width characters, apply compatibility
   // forms or ignore trailing dots, and would open such a name as the shared index. Each is
   // refused before Git runs.
-  test.skipIf(process.platform === "win32").each([
+  test.each([
     ["sharedındex.", ""], ["shared\u200Bindex.", ""], ["\uFF33haredIndex.", ""], ["sharedindex.", "."],
   ])("git_inspect declines a split index beside a link a case-folding volume could open as its shared index (%s…%s)", async (prefix, suffix) => {
     const base = realpathSync(workspaceDir);
@@ -1570,7 +1569,9 @@ console.log("written");`;
     runFixtureGit(repo, "update-index", "--split-index");
     const [shared] = readdirSync(join(repo, ".git")).filter((name) => name.startsWith("sharedindex."));
     writeFileSync(outside, "outside\n");
-    symlinkSync(outside, join(repo, ".git", prefix + shared!.slice("sharedindex.".length) + suffix), "file");
+    // Keep the trailing dot literal on Windows, distinct from Git's regular shared index.
+    const link = join(repo, ".git", prefix + shared!.slice("sharedindex.".length) + suffix);
+    symlinkSync(outside, toNamespacedPath(link), "file");
 
     const { client, close } = await connectTestClient({ roots: [repo], allowShell: false });
     try {
@@ -2015,9 +2016,9 @@ console.log("written");`;
           arguments: {
             path: "_win_hang.mjs",
             content: [
-              'const c = Bun.spawn([process.execPath, "-e", "setInterval(() => {}, 1000)"], { stdout: "pipe", stderr: "pipe" });',
+              'const c = Bun.spawn([process.execPath, "-e", "setTimeout(() => {}, 30000)"], { stdout: "inherit", stderr: "inherit" });',
               "console.log(c.pid);",
-              "setInterval(() => {}, 1000);",
+              "setTimeout(() => {}, 30000);",
             ].join("\n"),
           },
         });
@@ -2030,6 +2031,15 @@ console.log("written");`;
         );
         expect(res.timedOut).toBe(true);
         expect(Date.now() - startedAt).toBeLessThan(8000);
+        expectProcessStopped(Number(String(res.stdout).trim()));
+        const started = parseToolJson(await client.callTool({ name: "start_process", arguments: { command: "bun _win_hang.mjs" } }));
+        const id = String(started.id);
+        const ready = parseToolJson(await client.callTool({
+          name: "wait_process", arguments: { id, timeoutMs: 5_000, untilPattern: "\\d+" },
+        }));
+        const stopped = parseToolJson(await client.callTool({ name: "stop_process", arguments: { id } }));
+        expect(stopped.status).toBe("killed");
+        expectProcessStopped(Number(String(ready.stdoutChunk).trim()));
       } finally {
         await close();
       }
