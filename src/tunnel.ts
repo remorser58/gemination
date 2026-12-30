@@ -6,6 +6,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { join } from "node:path";
 import { getTunnelInstallHint, killProcessGracefully, windowsProgramDirs } from "./platform.ts";
 import { buildSanitizedChildEnv } from "./security.ts";
+import { spawnOwned } from "./windows-job.ts";
 import type { TailscaleFunnelPort } from "./types.ts";
 
 export interface TunnelHandle {
@@ -115,7 +116,7 @@ export async function startCloudflaredQuickTunnel(
   let proc: ReturnType<typeof Bun.spawn>;
   try {
     writeFileSync(emptyConfigPath, "{}\n", { encoding: "utf8", mode: 0o600 });
-    proc = Bun.spawn([binary, "tunnel", "--config", emptyConfigPath, "--url", localUrl, "--no-autoupdate"], {
+    proc = spawnOwned([binary, "tunnel", "--config", emptyConfigPath, "--url", localUrl, "--no-autoupdate"], {
       stdout: "pipe",
       stderr: "pipe",
       env: buildSanitizedChildEnv(),
@@ -446,7 +447,7 @@ export async function inspectTailscaleStatusAsync(
     };
   }
 
-  const proc = Bun.spawn(tailscaleArgs(binary, "status", "--json"), {
+  const proc = spawnOwned(tailscaleArgs(binary, "status", "--json"), {
     stdout: "pipe",
     stderr: "pipe",
     env: buildSanitizedChildEnv(),
@@ -604,7 +605,7 @@ async function openForegroundFunnel(
     throw new Error("Tailscale address changed. Waiting for the original network.");
   }
 
-  const proc = Bun.spawn(tailscaleArgs(binary, "funnel", `--https=${httpsPort}`, localUrl), {
+  const proc = spawnOwned(tailscaleArgs(binary, "funnel", `--https=${httpsPort}`, localUrl), {
     stdout: "pipe",
     stderr: "pipe",
     env: buildSanitizedChildEnv(),
@@ -789,7 +790,7 @@ export async function inspectTailscaleFunnelRouteAsync(
   if (!binary) {
     return { checked: false, active: false, detail: "Tailscale CLI 없음" };
   }
-  const proc = Bun.spawn(tailscaleArgs(binary, "serve", "status", "--json"), {
+  const proc = spawnOwned(tailscaleArgs(binary, "serve", "status", "--json"), {
     stdout: "pipe",
     stderr: "pipe",
     env: buildSanitizedChildEnv(),

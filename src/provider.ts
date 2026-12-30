@@ -13,6 +13,7 @@ import { apiRoot, defaultPort, runProviderConnect, runProviderLaunch } from "./p
 import { runProviderMcpStdio, runProviderRelayWorker } from "./provider-mcp.ts";
 import { ensureGatewayBinary, ProviderError } from "./provider-release.ts";
 import { runProviderRelayCommand } from "./provider-relay.ts";
+import { spawnOwned } from "./windows-job.ts";
 
 const usage = "Usage: gemination provider serve [--pool <file> | --browser <kind>] [--port <port>] | validate --pool <file> | login [--pool <file> --account <id> | --browser <kind>] | pool-status [<base-url>] | build-browser | omp [<base-url>] | connect [<target>] [--write|--remove] | launch <claude|codex|opencode|agy> [--model <id>] [--dry-run] [-- ...args] | mcp-stdio [<base-url>] | relay [status|install|uninstall|build]";
 const gatewaySource = join(import.meta.dir, "..", "providers", "gemini-web2api-go");
@@ -208,7 +209,7 @@ async function servePool(dir: string, port: number, filename: string, key: strin
   ensureDirSecure(directory);
   const payload = JSON.stringify(pool.bootstrap) + "\n";
   console.log(`Starting Gemination pool ${config.id} (${pool.members.length} accounts) on http://127.0.0.1:${port}/v1`);
-  const child = Bun.spawn([binary, "--port", String(port)], {
+  const child = spawnOwned([binary, "--port", String(port)], {
     cwd: directory,
     env: { ...browserEnvironment(), GEMINATION_MAX_CONCURRENT_PER_ACCOUNT: "2", ...selectEnvironment(gatewaySettingsEnv),
       ...selectEnvironment(memoryCaptureEnv), GEMINATION_PROJECT_CWD: process.cwd(), API_KEY: key,
@@ -242,7 +243,7 @@ async function serveGateway(dir: string, port: number, options: ProviderOptions)
   const directory = join(dir, "provider");
   const gateway = binding ? browserGateway(directory, port, binding) : await stockGateway(directory, port);
   console.log(`Starting Gemination provider on http://127.0.0.1:${port}/v1`);
-  const child = Bun.spawn(gateway.cmd, {
+  const child = spawnOwned(gateway.cmd, {
     cwd: directory, env: { ...gateway.env, API_KEY: key }, stdin: "ignore", stdout: "ignore", stderr: "inherit",
   });
   process.exitCode = await waitForChild(child);
@@ -290,7 +291,7 @@ async function buildBrowserGateway(dir: string): Promise<void> {
   const output = join(buildDir, browserFilename);
   const target = join(directory, browserFilename);
   try {
-    const child = Bun.spawn([resolve(go), "build", "-trimpath", "-buildvcs=false", "-o", output, "."], {
+    const child = spawnOwned([resolve(go), "build", "-trimpath", "-buildvcs=false", "-o", output, "."], {
       cwd: join(gatewaySource, "browser"),
       env: {
         ...selectEnvironment(goOsEnv),

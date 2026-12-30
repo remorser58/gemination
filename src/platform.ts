@@ -1,6 +1,7 @@
 import { dlopen, FFIType } from "bun:ffi";
 import { existsSync, readdirSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
+import { closeWindowsJob } from "./windows-job.ts";
 
 // macOS SDK <sys/resource.h>
 const IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES = 3;
@@ -180,6 +181,7 @@ export function killProcessGracefully(
   options?: { processGroup?: boolean },
 ): void {
   if (platform === "win32") {
+    if (closeWindowsJob(proc)) return;
     if (typeof proc.pid === "number" && proc.pid > 0) {
       try {
         Bun.spawnSync(["taskkill", "/PID", String(proc.pid), "/T", "/F"], {

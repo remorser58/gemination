@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { killProcessGracefully, resolveShellCommand } from "./platform.ts";
+import { spawnOwned } from "./windows-job.ts";
 import { buildSanitizedChildEnv } from "./security.ts";
 import type { ManagedProcessInfo } from "./types.ts";
 
@@ -311,7 +312,7 @@ export class ProcessManager {
     this.pruneFinishedIfFull();
     const id = `proc_${randomBytes(6).toString("hex")}`;
     const useProcessGroup = process.platform !== "win32";
-    const proc = Bun.spawn(resolveShellCommand(command), {
+    const proc = spawnOwned(resolveShellCommand(command), {
       cwd,
       stdout: "pipe",
       stderr: "pipe",
