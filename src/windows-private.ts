@@ -1,10 +1,12 @@
 import { dlopen, ptr, read, toBuffer } from "bun:ffi";
+import { mkdirSync } from "node:fs";
 import { dirname, resolve, toNamespacedPath } from "node:path";
 
 function loadPrivateAccess() {
   const kernel = dlopen("kernel32.dll", {
     CreateFileW: { args: ["ptr", "u32", "u32", "ptr", "u32", "u32", "ptr"], returns: "u64" },
     GetFileAttributesW: { args: ["ptr"], returns: "u32" },
+    GetLastError: { args: [], returns: "u32" },
     GetFileInformationByHandleEx: { args: ["u64", "u32", "ptr", "u32"], returns: "i32" },
     CloseHandle: { args: ["u64"], returns: "i32" },
     LocalFree: { args: ["u64"], returns: "u64" },
@@ -36,16 +38,23 @@ function loadPrivateAccess() {
 
 let access: ReturnType<typeof loadPrivateAccess> | undefined;
 
-export function protectWindowsPath(path: string): void {
+export function protectWindowsPath(path: string, createDirectory = false): void {
   const { kernel, security, token, acl } = access ??= loadPrivateAccess();
   const absolute = resolve(path);
   const invalid = () => new Error("Cannot secure Windows state. Use a private, unlinked NTFS location: " + absolute);
   const wide = (name: string) => Buffer.from(toNamespacedPath(name) + "\0", "utf16le");
   const reparse = 0x400;
   for (let parent = dirname(absolute); ; parent = dirname(parent)) {
-    if (kernel.GetFileAttributesW(wide(parent)) & reparse) throw invalid();
+    const attributes = kernel.GetFileAttributesW(wide(parent));
+    if (attributes === 0xffffffff && createDirectory) {
+      const fileNotFound = 2, pathNotFound = 3;
+      const error = kernel.GetLastError();
+      if (error !== fileNotFound && error !== pathNotFound) throw invalid();
+    } else if (attributes & reparse) throw invalid();
     if (parent === dirname(parent)) break;
   }
+  // Even an empty subdirectory must never be created through a junction.
+  if (createDirectory) mkdirSync(absolute, { recursive: true });
   // Open the entry itself and deny deletion while checking ownership and setting the DACL.
   const readControl = 0x20000, writeDacl = 0x40000, readAttributes = 0x80;
   const backupSemantics = 0x02000000, openReparsePoint = 0x00200000;

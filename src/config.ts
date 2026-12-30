@@ -51,10 +51,10 @@ export function expandTilde(input: string): string {
 }
 
 export function ensureDirSecure(dirPath: string): void {
+  if (process.platform === "win32") return protectWindowsPath(dirPath, true);
   if (!existsSync(dirPath)) {
     mkdirSync(dirPath, { recursive: true, mode: 0o700 });
   }
-  if (process.platform === "win32") return protectWindowsPath(dirPath);
   try {
     chmodSync(dirPath, 0o700);
   } catch {
