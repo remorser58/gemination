@@ -47,7 +47,8 @@ if (process.platform === "win32") describe("native Windows", () => {
     mkdirSync(join(root, "src"));
     writeFileSync(join(root, file), readFileSync(join(repo, file)));
     writeFileSync(join(root, "src", "cli.ts"), 'console.log(JSON.stringify(process.argv.slice(2)))');
-    const output = run([cmd, "/d", "/c", file + ' "%ARG%"'], { ARG: root, folder: "changed" });
+    writeFileSync(join(root, "invoke.cmd"), '@' + file + ' "%ARG%"\r\n');
+    const output = run([cmd, "/d", "/c", "invoke.cmd"], { ARG: root, folder: "changed" });
     expect(JSON.parse(output)).toEqual([file.includes("-UI") ? "gui" : "up", root]);
   });
 

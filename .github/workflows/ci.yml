@@ -7,6 +7,27 @@ on:
     branches: [main]
 
 jobs:
+  windows-shell:
+    name: Windows PowerShell in a Unicode checkout
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: powershell
+        working-directory: Gemination 작업
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: Gemination 작업
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "latest"
+      - run: bun install --frozen-lockfile
+      - name: Run native integration tests
+        run: |
+          $culture = [Globalization.CultureInfo]::GetCultureInfo('ko-KR')
+          [Console]::OutputEncoding = [Text.Encoding]::GetEncoding($culture.TextInfo.ANSICodePage)
+          bun test --timeout 30000 tests/windows.test.ts
+
   test:
     name: Test (${{ matrix.os }})
     strategy:
