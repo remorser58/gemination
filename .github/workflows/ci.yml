@@ -61,6 +61,25 @@ jobs:
         working-directory: providers/gemini-web2api-go/browser
         run: go test ./...
 
+      - name: Verify the Windows gateway download and cache
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          @'
+          import { mkdtempSync, rmSync } from "node:fs";
+          import { tmpdir } from "node:os";
+          import { basename, join } from "node:path";
+          import { ensureGatewayBinary } from "./src/provider-release.ts";
+          const dir = mkdtempSync(join(tmpdir(), "gateway 다운로드 "));
+          try {
+            const file = await ensureGatewayBinary(dir);
+            if (await ensureGatewayBinary(dir) !== file) throw new Error("Unexpected cache location");
+            console.log(basename(file));
+          } finally {
+            rmSync(dir, { recursive: true, force: true });
+          }
+          '@ | bun --no-env-file -
+
       - name: Provide ripgrep for Windows search tests
         if: runner.os == 'Windows'
         shell: pwsh
