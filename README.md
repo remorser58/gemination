@@ -231,7 +231,7 @@ bun run src/cli.ts agents serve
 | 모델 API에서 인증 거부 | 서버와 클라이언트의 키, 주소, 웹 또는 에이전트 선택을 맞춥니다. Google 로그인과 로컬 API 인증을 각각 확인합니다. |
 | 로그인할 때 자동 시작 | `bun run service:install`로 등록하고 `bun run service:status`로 확인합니다. 중지하고 등록을 해제하려면 `bun run service:uninstall`을 실행합니다. |
 
-자동 시작은 macOS의 LaunchAgent, Linux의 `systemd --user`, Windows 시작프로그램을 사용합니다. Windows에서는 설치 시 서비스를 시작하거나 다시 시작합니다. 등록만 하려면 `--no-load`를 추가하세요. 서비스 설정 전에 사용할 터널과 허용 폴더를 확인하세요.
+자동 시작에는 macOS의 LaunchAgent, Linux의 `systemd --user`, Windows 시작프로그램 폴더의 `.vbs` 파일을 사용합니다. Windows에서는 Windows Script Host와 VBScript가 모두 켜져 있어야 합니다. 설치하면 서비스를 시작하거나 다시 시작합니다. 등록만 하려면 `--no-load`를 추가하세요. 서비스 설정 전에 사용할 터널과 허용 폴더를 확인하세요.
 
 ## 개발과 관련 프로젝트
 
