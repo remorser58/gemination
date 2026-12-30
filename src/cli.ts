@@ -49,12 +49,12 @@ import {
 } from "./mcp-clients.ts";
 import { installOmpIntegration, uninstallOmpIntegration } from "./omp-integration.ts";
 import { OAuthServer } from "./oauth.ts";
-import { createKeepAwakeController } from "./power.ts";
+import { createKeepAwakeController, startKeepAwake } from "./power.ts";
 import { ProcessManager } from "./process-manager.ts";
 import { runProviderCommand } from "./provider.ts";
 import { is2CliCommand, run2CliCommand } from "./cli-2cli.ts";
 import { attachRuntimeHotkeys } from "./runtime-keys.ts";
-import { allowDatalessMaterialization, getPlatformUiMeta, getTunnelInstallHint, getWindowsPowerShellBinary, tryCopyToClipboard } from "./platform.ts";
+import { allowDatalessMaterialization, getPlatformUiMeta, getTunnelInstallHint, tryCopyToClipboard } from "./platform.ts";
 import { AuditLogger } from "./security.ts";
 import {
   getBackgroundServiceStatus,
@@ -1428,11 +1428,13 @@ async function runDoctor(parsed: ParsedArgs): Promise<void> {
       detail: inhibit ?? "not found (optional — sleep inhibition disabled when absent)",
     });
   } else if (process.platform === "win32") {
-    const ps = getWindowsPowerShellBinary();
+    const probe = startKeepAwake(true);
+    const disabled = process.env.GEMINATION_NO_CAFFEINATE === "1" || process.env.GEMINATION_NO_KEEP_AWAKE === "1";
+    probe.stop();
     checks.push({
       name: "keep-awake (SetThreadExecutionState)",
-      ok: Boolean(ps),
-      detail: ps ?? "PowerShell not found on PATH",
+      ok: probe.active || disabled,
+      detail: disabled ? "disabled" : probe.active ? "available" : "request failed",
     });
   }
   const rg = Bun.which("rg");

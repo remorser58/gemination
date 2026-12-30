@@ -1,4 +1,9 @@
-import { killProcessGracefully, resolveShellCommand } from "./platform.ts";
+import { dlopen } from "bun:ffi";
+import { killProcessGracefully } from "./platform.ts";
+
+// SetThreadExecutionState is a thread property shared by every controller on the Bun thread.
+let windowsInhibitors = 0;
+let restoreWindowsPower: (() => void) | undefined;
 
 export type KeepAwakeBackend = "caffeinate" | "windows-power" | "systemd-inhibit" | "none";
 
@@ -18,7 +23,7 @@ export interface KeepAwakeController {
 /**
  * Prevents idle system sleep while Gemination is serving MCP requests:
  * - macOS: `caffeinate -i -w <pid>`
- * - Windows: PowerShell `SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)` tied to parent PID
+ * - Windows: thread-scoped `SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)`
  * - Linux: `systemd-inhibit` idle inhibitor
  */
 export function startKeepAwake(
@@ -60,34 +65,33 @@ export function startKeepAwake(
   }
 
   if (platform === "win32") {
-    const psScript = [
-      "Add-Type -MemberDefinition '[DllImport(\"kernel32.dll\")] public static extern uint SetThreadExecutionState(uint esFlags);' -Name Win32Power -Namespace Gemination;",
-      "[Gemination.Win32Power]::SetThreadExecutionState(2147483649) | Out-Null;",
-      `try { Wait-Process -Id ${process.pid} -ErrorAction SilentlyContinue } finally { [Gemination.Win32Power]::SetThreadExecutionState(2147483648) | Out-Null }`,
-    ].join(" ");
-    const psCmd = resolveShellCommand(psScript, "win32");
-    if (!psCmd[0]?.toLowerCase().includes("powershell") && !psCmd[0]?.toLowerCase().includes("pwsh")) {
-      return { active: false, backend: "none", stop: () => {} };
-    }
-    try {
-      const proc = Bun.spawn(psCmd, {
-        stdin: "ignore",
-        stdout: "ignore",
-        stderr: "ignore",
-      });
-      let stopped = false;
-      return {
-        active: true,
-        backend: "windows-power",
-        stop: () => {
-          if (stopped) return;
-          stopped = true;
-          killProcessGracefully(proc, true, platform);
-        },
+    const continuous = 0x80000000, systemRequired = 1;
+    if (!windowsInhibitors) {
+      const kernel = dlopen("kernel32.dll", { SetThreadExecutionState: { args: ["u32"], returns: "u32" } });
+      const previous = kernel.symbols.SetThreadExecutionState(continuous | systemRequired);
+      if (!previous) {
+        kernel.close();
+        return { active: false, backend: "none", stop: () => {} };
+      }
+      restoreWindowsPower = () => {
+        kernel.symbols.SetThreadExecutionState(continuous | previous);
+        kernel.close();
       };
-    } catch {
-      return { active: false, backend: "none", stop: () => {} };
     }
+    windowsInhibitors++;
+    let stopped = false;
+    return {
+      active: true,
+      backend: "windows-power",
+      stop: () => {
+        if (stopped) return;
+        stopped = true;
+        if (--windowsInhibitors === 0) {
+          restoreWindowsPower!();
+          restoreWindowsPower = undefined;
+        }
+      },
+    };
   }
 
   const inhibitBin = Bun.which("systemd-inhibit");

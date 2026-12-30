@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { ensureDirSecure, resolveConfigDir } from "./config.ts";
 import type { TunnelMode } from "./types.ts";
+import { controlWindowsService } from "./windows-service.ts";
 
 export type BackgroundServiceKind = "launchagent" | "systemd" | "windows-startup" | "unsupported";
 
@@ -251,15 +252,18 @@ function quoteCmdArg(arg: string): string {
 }
 
 export function renderWindowsStartupVbs(options: InstallLaunchAgentOptions): string {
-  const { programArgs } = buildServiceProgramArgs(options);
+  const { bunBin, programArgs } = buildServiceProgramArgs(options);
   const workDir = resolve(options.projectRoot);
-  const cmdLine = programArgs.map(quoteCmdArg).join(" ");
+  const startupFile = getBackgroundServiceFilePath({ ...options, platform: "win32" });
+  const cmdLine = [bunBin, "--no-env-file", join(import.meta.dir, "windows-service.ts"), startupFile,
+    resolve(options.configDir, "logs"), ...programArgs].map(quoteCmdArg).join(" ");
   return [
     "Set WshShell = CreateObject(\"WScript.Shell\")",
     `WshShell.CurrentDirectory = "${escapeVbs(workDir)}"`,
     `Set env = WshShell.Environment("PROCESS")`,
     `env("GEMINATION_SERVICE_MODE") = "1"`,
-    `WshShell.Run "${escapeVbs(cmdLine)}", 0, False`,
+    `env("GEMINATION_START_COMMAND") = "${escapeVbs(cmdLine)}"`,
+    `WshShell.Run "%GEMINATION_START_COMMAND%", 0, False`,
     "",
   ].join("\r\n");
 }
@@ -313,9 +317,9 @@ export function getBackgroundServiceStatus(options: {
       timeout: 3_000,
     });
     loaded = res.exitCode === 0;
-  } else if (platform === "win32" && installed) {
-    checked = false;
-    loaded = false;
+  } else if (platform === "win32" && !skipCtrl) {
+    checked = true;
+    loaded = controlWindowsService(servicePath, "status");
   }
 
   return {
@@ -428,7 +432,11 @@ export function installBackgroundService(options: InstallLaunchAgentOptions): La
     const startupDir = getWindowsStartupDir(options.serviceDir ?? options.launchAgentsDir);
     mkdirSync(startupDir, { recursive: true });
     const vbsPath = getBackgroundServiceFilePath({ ...options, platform });
-    writeFileSync(vbsPath, renderWindowsStartupVbs(options), "utf8");
+    const startup = renderWindowsStartupVbs(options);
+    if (!skipCtrl) controlWindowsService(vbsPath, "stop");
+    // Windows Script Host reads unmarked scripts in the local ANSI code page.
+    writeFileSync(vbsPath, "\ufeff" + startup, "utf16le");
+    if (!skipCtrl) controlWindowsService(vbsPath, "start");
     return getBackgroundServiceStatus(options);
   }
 
@@ -464,6 +472,8 @@ export function uninstallBackgroundService(options: {
       stdout: "pipe",
       stderr: "pipe",
     });
+  } else if (platform === "win32" && !skipCtrl) {
+    controlWindowsService(servicePath, "stop");
   }
 
   if (existed) {
