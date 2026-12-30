@@ -3,7 +3,7 @@ import { chmodSync, lstatSync, mkdtempSync, renameSync, rmSync, statSync } from 
 import { join, resolve } from "node:path";
 import { openAbkitLogin } from "./abkit-login.ts";
 import { abkitBinding, abkitDataDirectory, findAbkitHost, type AbkitBinding } from "./abkit-settings.ts";
-import { asideBinding, browserEnvironment, selectEnvironment } from "./aside-environment.ts";
+import { asideBinding, browserEnvironment, resolveAsideExecutable, selectEnvironment } from "./aside-environment.ts";
 import { browserKind, type BrowserOptions, type ChromiumBinding, chromiumBinding, chromiumOptions, dedicatedDirectory, unsafeProfileLocation } from "./chromium-settings.ts";
 import { openBoundBrowserLogin, openGeminiLoginWindow } from "./browser-launcher.ts";
 import { browserProxyEnvironment } from "./browser-proxy.ts";
@@ -113,7 +113,7 @@ function readBrowserBinding(dir: string, options: BrowserOptions): BrowserBindin
   if (!accountResult.success) throw new ProviderError("GEMINATION_GOOGLE_ACCOUNT must be the account email address.");
   const mode = asideBinding.shape.GEMINATION_ASIDE_MODE_ID.safeParse(process.env.GEMINATION_ASIDE_MODE_ID);
   if (!mode.success) throw new ProviderError("GEMINATION_ASIDE_MODE_ID must be a Gemini menu mode ID.");
-  const aside = Bun.which(process.env.GEMINATION_ASIDE_BIN ?? "aside");
+  const aside = resolveAsideExecutable(process.env.GEMINATION_ASIDE_BIN);
   if (!aside) throw new ProviderError("Install Aside on PATH or set GEMINATION_ASIDE_BIN to its executable.");
   return {
     GEMINATION_ASIDE_BIN: resolve(aside),

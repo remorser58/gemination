@@ -2,7 +2,7 @@ import { closeSync, fstatSync, openSync, readSync } from "node:fs";
 import { isAbsolute, join, resolve, sep } from "node:path";
 import { z } from "zod";
 import { abkitDataDirectory, abkitProfileName, findAbkitHost, type AbkitTarget } from "./abkit-settings.ts";
-import { asideBinding } from "./aside-environment.ts";
+import { asideBinding, resolveAsideExecutable } from "./aside-environment.ts";
 import { browserProxyConfigSchema, browserProxyEnvironment, resolveBrowserProxy } from "./browser-proxy.ts";
 import { canonicalizePath, foldForComparison, normalizeWin32ComparisonPath } from "./canonical-path.ts";
 import type { ChromiumLaunch } from "./cdp-pipe.ts";
@@ -224,7 +224,7 @@ export function prepareProviderPool(
       } };
     }
     if (!("browser" in account)) {
-      const binary = Bun.which(account.asideBin ?? "aside", { PATH: environment.PATH });
+      const binary = resolveAsideExecutable(account.asideBin, environment);
       if (!binary) throw new ProviderError(`Pool account ${account.id}: install Aside or set asideBin to its executable.`);
       return { id: account.id, driverPath: join(import.meta.dir, "aside-driver.ts"), binding: {
         ...base, GEMINATION_ASIDE_BIN: resolve(binary), GEMINATION_ASIDE_PROFILE: account.asideProfile,

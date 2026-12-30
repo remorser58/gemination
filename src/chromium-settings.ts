@@ -6,6 +6,7 @@ import { asideBinding, browserEnvironment } from "./aside-environment.ts";
 import { canonicalizePath, foldForComparison, getErrnoCode, normalizeWin32ComparisonPath } from "./canonical-path.ts";
 import { ProviderError } from "./provider-release.ts";
 import { browserProxyFromEnv, resolveBrowserProxy } from "./browser-proxy.ts";
+import { systemPowerShell, windowsProgramDirs } from "./platform.ts";
 
 const standardFamilies = ["chrome", "edge", "brave", "chromium"] as const;
 export const family = z.enum([...standardFamilies, "ego-lite"]);
@@ -54,7 +55,7 @@ export function findChromium(binary: { readonly kind?: ChromiumFamily; readonly 
       const roots = kind === "ego-lite" ? [userApps, "/Applications"] : ["/Applications", userApps];
       paths = roots.flatMap(root => candidate.app.map(app => join(root, `${app}.app`, "Contents/MacOS", app)));
     } else if (platform === "win32") {
-      paths = [env.PROGRAMFILES ?? "C:\\Program Files", env["PROGRAMFILES(X86)"] ?? "C:\\Program Files (x86)", env.LOCALAPPDATA]
+      paths = [...windowsProgramDirs(env), env.LOCALAPPDATA]
         .filter((root): root is string => Boolean(root)).map(root => join(root, candidate.exe));
       // Chrome and unbranded Chromium both call their binary chrome.exe;
       // do not silently select the other brand from PATH.
@@ -404,7 +405,8 @@ function keepPrivate(dir: string, access: ProfileAccess): void {
   // POSIX already supports a read-only check of a missing profile's parents.
   if (access === "preflight" && process.platform !== "win32") return keepPrivate(dir, "check");
   if (process.platform === "win32") {
-    const powershell = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+    const powershell = systemPowerShell();
+    if (!powershell) throw new ProviderError(unverifiedOwner);
     let exitCode: number | null, exitedDueToTimeout: boolean | undefined;
     try {
       ({ exitCode, exitedDueToTimeout } = Bun.spawnSync([powershell, "-NoProfile", "-NonInteractive", "-EncodedCommand", windowsPrivacyCheck], {

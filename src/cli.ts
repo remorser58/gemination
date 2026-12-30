@@ -54,7 +54,7 @@ import { ProcessManager } from "./process-manager.ts";
 import { runProviderCommand } from "./provider.ts";
 import { is2CliCommand, run2CliCommand } from "./cli-2cli.ts";
 import { attachRuntimeHotkeys } from "./runtime-keys.ts";
-import { allowDatalessMaterialization, getPlatformUiMeta, getTunnelInstallHint, tryCopyToClipboard } from "./platform.ts";
+import { allowDatalessMaterialization, getPlatformUiMeta, getTunnelInstallHint, getWindowsPowerShellBinary, tryCopyToClipboard } from "./platform.ts";
 import { AuditLogger } from "./security.ts";
 import {
   getBackgroundServiceStatus,
@@ -1428,12 +1428,7 @@ async function runDoctor(parsed: ParsedArgs): Promise<void> {
       detail: inhibit ?? "not found (optional — sleep inhibition disabled when absent)",
     });
   } else if (process.platform === "win32") {
-    const ps =
-      Bun.which("powershell.exe")
-      || Bun.which("pwsh.exe")
-      || (existsSync("C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe")
-        ? "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"
-        : null);
+    const ps = getWindowsPowerShellBinary();
     checks.push({
       name: "keep-awake (SetThreadExecutionState)",
       ok: Boolean(ps),

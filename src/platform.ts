@@ -1,5 +1,6 @@
 import { dlopen, FFIType } from "bun:ffi";
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
+import { isAbsolute, join } from "node:path";
 
 // macOS SDK <sys/resource.h>
 const IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES = 3;
@@ -31,6 +32,26 @@ export function allowDatalessMaterialization(
 
 export type SupportedPlatform = "darwin" | "win32" | "linux" | string;
 
+// cmd reads a batch file in the active console encoding, including literal install paths.
+export function windowsBunScript(bun: string, entry: string, marker?: string): string {
+  const quote = (path: string) => '"' + path.replaceAll("%", "%%") + '"';
+  return [
+    "@echo off",
+    "setlocal DisableDelayedExpansion",
+    'set "INITIAL_CP="',
+    ...(marker ? ["rem " + marker] : []),
+    ...(/[^\x00-\x7f]/.test(bun + entry) ? [
+      'for /f "tokens=2 delims=:" %%p in (\'chcp\') do set "INITIAL_CP=%%p"',
+      'for /f %%p in (\'powershell.exe -NoProfile -Command "[Text.Encoding]::UTF8.CodePage"\') do chcp %%p >nul',
+    ] : []),
+    quote(bun) + " run " + (isAbsolute(entry) ? quote(entry) : '"%~dp0' + entry + '"') + " %*",
+    'set "RESULT=%ERRORLEVEL%"',
+    "if defined INITIAL_CP chcp %INITIAL_CP% >nul",
+    "exit /b %RESULT%",
+    "",
+  ].join("\r\n");
+}
+
 export interface PlatformUiMeta {
   platform: SupportedPlatform;
   folderPickerLabel: string;
@@ -40,22 +61,39 @@ export interface PlatformUiMeta {
   cloudflaredInstallHint: string;
 }
 
+export function windowsProgramDirs(env: NodeJS.ProcessEnv): string[] {
+  return [...new Set([env.ProgramFiles ?? env.PROGRAMFILES, env["ProgramFiles(x86)"] ?? env["PROGRAMFILES(X86)"], env.ProgramW6432 ?? env.PROGRAMW6432]
+    .filter((dir): dir is string => Boolean(dir && isAbsolute(dir))))];
+}
+
+// Browser ownership checks must run the system copy even with a restricted PATH.
+export function systemPowerShell(): string | null {
+  const root = process.env.SystemRoot ?? process.env.WINDIR;
+  if (!root || !isAbsolute(root)) return null;
+  const base = join(root, "System32", "WindowsPowerShell");
+  if (!existsSync(base)) return null;
+  for (const dir of readdirSync(base, { withFileTypes: true })) {
+    if (!dir.isDirectory()) continue;
+    const binary = join(base, dir.name, "powershell.exe");
+    if (existsSync(binary)) return binary;
+  }
+  return null;
+}
+
+export function getWindowsPowerShellBinary(): string | null {
+  return Bun.which("powershell") ?? Bun.which("pwsh") ?? systemPowerShell();
+}
+
 export function resolveShellCommand(
   command: string,
   platform: SupportedPlatform = process.platform,
 ): string[] {
   if (platform === "win32") {
-    const pwsh = Bun.which("pwsh");
-    if (pwsh) {
-      return [pwsh, "-NoProfile", "-NonInteractive", "-Command", command];
-    }
-    const powershell =
-      Bun.which("powershell")
-      ?? (existsSync("C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe")
-        ? "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"
-        : null);
-    if (powershell) {
-      return [powershell, "-NoProfile", "-NonInteractive", "-Command", command];
+    const shell = Bun.which("pwsh") ?? getWindowsPowerShellBinary();
+    if (shell) {
+      // Windows PowerShell otherwise uses the console code page for redirected output.
+      const script = "[Console]::OutputEncoding = $OutputEncoding = [Text.UTF8Encoding]::new($false)\n" + command;
+      return [shell, "-NoProfile", "-NonInteractive", "-OutputFormat", "Text", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")];
     }
     const comspec = process.env.ComSpec?.trim() || "cmd.exe";
     return [comspec, "/d", "/s", "/c", command];

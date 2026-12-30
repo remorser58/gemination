@@ -5,7 +5,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import * as z from "zod/v4";
 import { version as PKG_VERSION } from "../package.json";
-import { browserEnvironment } from "./aside-environment.ts";
+import { browserEnvironment, resolveAsideExecutable } from "./aside-environment.ts";
 import {
   ASIDE_CHUNK_MARKER,
   ASIDE_DISCOVERY_MARKER,
@@ -117,13 +117,9 @@ export function parseMarkedJson<T>(
 }
 
 export function findAsideBinary(): string | null {
-  const envBin = process.env.GEMINATION_ASIDE_BIN?.trim();
-  if (envBin) {
-    const resolved = Bun.which(envBin);
-    if (resolved) return resolved;
-  }
-  const fromPath = Bun.which("aside");
-  if (fromPath) return fromPath;
+  const override = process.env.GEMINATION_ASIDE_BIN?.trim();
+  const binary = (override && Bun.which(override)) || resolveAsideExecutable(undefined);
+  if (binary) return binary;
   const home = process.env.HOME;
   if (home) {
     const resolved = Bun.which(join(home, ".local", "bin", "aside"));

@@ -4,7 +4,7 @@ import { isIP } from "node:net";
 import { tmpdir } from "node:os";
 import { setTimeout as delay } from "node:timers/promises";
 import { join } from "node:path";
-import { getTunnelInstallHint, killProcessGracefully } from "./platform.ts";
+import { getTunnelInstallHint, killProcessGracefully, windowsProgramDirs } from "./platform.ts";
 import { buildSanitizedChildEnv } from "./security.ts";
 import type { TailscaleFunnelPort } from "./types.ts";
 
@@ -216,12 +216,9 @@ export function findCloudflaredBinary(
   if (fromPath) return fromPath;
 
   if (platform === "win32") {
-    const pf = env.ProgramFiles?.trim() || env.PROGRAMFILES?.trim() || "C:\\Program Files";
-    const pf86 = env["ProgramFiles(x86)"]?.trim() || env["PROGRAMFILES(X86)"]?.trim() || "C:\\Program Files (x86)";
     const localAppData = env.LOCALAPPDATA?.trim() || "";
     for (const candidate of [
-      join(pf, "cloudflared", "cloudflared.exe"),
-      join(pf86, "cloudflared", "cloudflared.exe"),
+      ...windowsProgramDirs(env).map(dir => join(dir, "cloudflared", "cloudflared.exe")),
       ...(localAppData ? [join(localAppData, "Microsoft", "WinGet", "Links", "cloudflared.exe")] : []),
     ]) {
       if (existsSync(candidate)) return candidate;
@@ -266,12 +263,8 @@ export function findTailscaleBinary(
   }
 
   if (platform === "win32") {
-    const pf = env.ProgramFiles?.trim() || env.PROGRAMFILES?.trim() || "C:\\Program Files";
-    const pf86 = env["ProgramFiles(x86)"]?.trim() || env["PROGRAMFILES(X86)"]?.trim() || "C:\\Program Files (x86)";
-    for (const candidate of [
-      join(pf, "Tailscale", "tailscale.exe"),
-      join(pf86, "Tailscale", "tailscale.exe"),
-    ]) {
+    for (const dir of windowsProgramDirs(env)) {
+      const candidate = join(dir, "Tailscale", "tailscale.exe");
       if (existsSync(candidate)) return candidate;
     }
   } else if (platform === "linux") {
