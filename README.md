@@ -164,6 +164,8 @@ Tailscale이 이미 설치/로그인되어 있다면 개인 도메인 없이 무
   - **잠자기 방지 (OS별 네이티브)**: macOS(`caffeinate`) · Windows(`SetThreadExecutionState`) · Linux(`systemd-inhibit`) 지원 (`--no-caffeinate`로 해제 가능)
   - **중복 실행 방지 락 & 포트 자동 전환**: 동일 프로필 중복 실행 차단, 기본 포트 점유 시 빈 포트로 자동 이동
   - **멀티 프로필 & 로그인 자동 시작**: `--profile <name>`, `bun run config`, `bun run service:install` (macOS LaunchAgent / Linux `systemd --user` / Windows 시작프로그램 `.vbs`) 지원
+  - Windows에서는 `bun run service:install`이 바로 서비스를 시작하고 다음 로그인부터 시작프로그램의 `.vbs`를 실행합니다. 비정상 종료 시 다시 시작합니다. 등록만 하려면 `--no-load`를 추가하세요. `bun run service:uninstall`은 실행 중인 서비스를 중지하고 등록을 해제합니다. Windows Script Host와 VBScript가 필요합니다.
+  - 설정과 게이트웨이 상태를 보관할 때는 전용 NTFS 폴더를 사용하세요. Windows에서는 개인 액세스 목록을 적용하며, 경로에 정션이나 다른 재분석 지점이 있으면 저장을 거부합니다.
 
 ---
 
@@ -252,6 +254,8 @@ bun run core:bench                                # 계정 선택/쿨다운/컨�
 ### 2cli 직접 호출 (`gemi` / `gemination ask|repl|status`)
 
 로컬 프로바이더 게이트웨이(`http://127.0.0.1:8083/v1`)와 Gemini Agent 트랙(`http://127.0.0.1:8084/v1`)을 스크립트나 터미널에서 바로 호출할 수 있습니다([스킬 문서](skills/gemination-cli/SKILL.md)).
+
+Windows에서는 `gemi.cmd`와 `gemination.cmd`를 설치합니다. 이 폴더를 `PATH`에 추가하면 명령 프롬프트와 PowerShell에서 `gemi`와 `gemination`을 실행할 수 있습니다.
 
 ```sh
 bun run install-cli --json                        # ~/.local/bin/gemi 및 gemination 셸 래퍼 설치
@@ -361,7 +365,7 @@ Windows에서는 Windows가 실제로 여는 폴더를 기준으로 확인합니
 
 ### Aside에서 로그인한 Gemini Web 계정 사용
 
-Aside에서 Gemini Web에 로그인한 뒤 `aside host profiles --host local`에서 사용할 프로필 ID를 확인하세요. Go 1.23 이상이 필요합니다. Aside나 Go가 `PATH`에 없으면 `GEMINATION_ASIDE_BIN` 또는 `GEMINATION_GO_BINARY`에 실행 파일의 절대 경로를 지정하세요.
+Aside에서 Gemini Web에 로그인한 뒤 `aside host profiles --host local`에서 사용할 프로필 ID를 확인하세요. Go 1.23 이상이 필요합니다. `GEMINATION_ASIDE_BIN`과 `GEMINATION_GO_BINARY`에 Aside와 Go 실행 파일의 절대 경로를 지정할 수 있습니다. Windows에서는 Aside 경로를 따로 지정하지 않으면 `PATH`를 확인한 뒤 `ASIDE_CLI_INSTALL_DIR` 또는 기본 설치 폴더 `%LOCALAPPDATA%\Aside\CLI`에서 `aside.exe`를 찾습니다.
 
 ```sh
 export GEMINATION_ASIDE_PROFILE='<your-aside-profile-id>'

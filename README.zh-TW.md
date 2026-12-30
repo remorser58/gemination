@@ -158,6 +158,8 @@ bun run gui
   - **防止休眠（各 OS 原生）**：macOS（`caffeinate`）· Windows（`SetThreadExecutionState`）· Linux（`systemd-inhibit`）（可用 `--no-caffeinate` 關閉）
   - **防止重複執行鎖與自動切換埠**：阻擋同一設定檔重複執行，預設埠被佔用時自動改用可用埠
   - **多重設定檔與登入時自動啟動**：支援 `--profile <name>`、`bun run config`、`bun run service:install`（macOS LaunchAgent／Linux `systemd --user`／Windows 啟動程式 `.vbs`）
+  - 在 Windows 上，`bun run service:install` 會立即啟動服務，並在每次登入時執行啟動資料夾中的 `.vbs`。伺服器異常結束後會自動重新啟動。若只要註冊而不啟動或重新啟動，請加上 `--no-load`。`bun run service:uninstall` 會停止服務並移除啟動項目。需啟用 Windows Script Host 和 VBScript。
+  - 在 Windows 上，請使用專用的 NTFS 資料夾儲存設定和閘道狀態。Gemination 會套用私人存取控制清單，並拒絕經過目錄接合點或其他重新剖析點的狀態路徑。
 
 ---
 
@@ -243,6 +245,8 @@ bun run core:bench                                # 帳號選擇／冷卻／脈�
 ### 2cli 直接呼叫（`gemi` / `gemination ask|repl|status`）
 
 可在腳本或終端機中直接呼叫本機模型閘道（`http://127.0.0.1:8083/v1`）或 Gemini Agent 軌道（`http://127.0.0.1:8084/v1`）（詳見[技能文件](skills/gemination-cli/SKILL.md)）。
+
+Windows 會安裝 `gemi.cmd` 和 `gemination.cmd`。將安裝資料夾加入 `PATH` 後，即可在命令提示字元或 PowerShell 中執行 `gemi` 和 `gemination`。
 
 ```sh
 bun run install-cli --json                        # 安裝 ~/.local/bin/gemi 與 gemination 啟動腳本
@@ -344,7 +348,7 @@ CLI 優先於環境變數。具名的 Gemination 設定檔可用 `bun run src/cl
 
 ### 使用在 Aside 登入的 Gemini Web 帳號
 
-在 Aside 登入 Gemini Web 後，於 `aside host profiles --host local` 確認要使用的設定檔 ID。需要 Go 1.23 以上。若 Aside 或 Go 不在 `PATH` 中，請在 `GEMINATION_ASIDE_BIN` 或 `GEMINATION_GO_BINARY` 指定執行檔的絕對路徑。
+在 Aside 登入 Gemini Web 後，於 `aside host profiles --host local` 確認要使用的設定檔 ID。需要 Go 1.23 以上。可透過 `GEMINATION_ASIDE_BIN` 和 `GEMINATION_GO_BINARY` 指定執行檔的絕對路徑。在 Windows 上，若未指定 Aside 路徑，Gemination 會先搜尋 `PATH`，再到 `ASIDE_CLI_INSTALL_DIR` 或預設資料夾 `%LOCALAPPDATA%\Aside\CLI` 尋找 `aside.exe`。
 
 ```sh
 export GEMINATION_ASIDE_PROFILE='<your-aside-profile-id>'
