@@ -98,6 +98,42 @@ if (process.platform === "win32") describe("native Windows", () => {
     symlinkSync(outside, link, "junction");
     expect(() => atomicWriteFile(join(link, "state.json"), "{}")).toThrow();
     expect(existsSync(join(outside, "state.json"))).toBe(false);
+    expect(() => atomicWriteFile(join(link, "new", "state.json"), "{}")).toThrow();
+    expect(existsSync(join(outside, "new"))).toBe(false);
+  });
+
+  test("long Unicode state paths survive a second atomic write", () => {
+    const file = join(root, "설정".repeat(50), "사용자".repeat(40), "state.json");
+    atomicWriteFile(file, "first");
+    atomicWriteFile(file, "second");
+    expect(readFileSync(file, "utf8")).toBe("second");
+  });
+
+  test("a forcibly closed owner leaves no background shell running", async () => {
+    const marker = join(root, "leader.json");
+    const ready = Promise.withResolvers<void>();
+    const watcher = watch(root, () => { if (existsSync(marker)) ready.resolve(); });
+    const deadline = setTimeout(() => ready.reject(new Error("Managed command failed to start")), 8_000);
+    const program = [
+      'import { ProcessManager } from "./src/process-manager.ts";',
+      'new ProcessManager().start("bun worker.ts", process.env.TARGET);',
+      'setTimeout(() => process.exit(1), 20000);',
+    ].join("\n");
+    writeFileSync(join(root, "worker.ts"), [
+      'import { writeFileSync, renameSync } from "node:fs";',
+      'writeFileSync("pid", String(process.pid)); renameSync("pid", "leader.json");',
+      'setTimeout(() => process.exit(0), 30000);',
+    ].join("\n"));
+    const host = Bun.spawn([process.execPath, "-e", program], { cwd: repo, env: { ...process.env, TARGET: root } });
+    try {
+      await ready.promise;
+    } finally {
+      watcher.close();
+      clearTimeout(deadline);
+      host.kill();
+      await host.exited;
+    }
+    expectProcessStopped(Number(readFileSync(marker, "utf8")));
   });
 
   test("rotation builds into a target relative to the caller", () => {

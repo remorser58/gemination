@@ -295,9 +295,7 @@ describe("Gemination MCP tools", () => {
     }
   }, 30_000);
 
-  // An installed ripgrep, where the host has one (CI runners do not): its
-  // ignore files are not its config, so .gitignore inside a repository and
-  // .ignore still apply while the user's config does not.
+  // Ignore files still apply when the user's ripgrep config is disabled.
   const installedRg = Bun.which("rg");
   test.if(installedRg !== null)("search_files with the installed ripgrep keeps .gitignore and .ignore rules and ignores the user's config", async () => {
     const outside = mkdtempSync(join(tmpdir(), "gemination-search-outside-"));

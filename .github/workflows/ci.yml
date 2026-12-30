@@ -8,7 +8,11 @@ on:
 
 jobs:
   windows-shell:
-    name: Windows PowerShell in a Unicode checkout
+    name: Windows PowerShell in a Unicode checkout (${{ matrix.culture }})
+    strategy:
+      fail-fast: false
+      matrix:
+        culture: [ko-KR, en-US]
     runs-on: windows-latest
     defaults:
       run:
@@ -24,7 +28,7 @@ jobs:
       - run: bun install --frozen-lockfile
       - name: Run native integration tests
         run: |
-          $culture = [Globalization.CultureInfo]::GetCultureInfo('ko-KR')
+          $culture = [Globalization.CultureInfo]::GetCultureInfo('${{ matrix.culture }}')
           [Console]::OutputEncoding = [Text.Encoding]::GetEncoding($culture.TextInfo.ANSICodePage)
           bun test --timeout 30000 tests/windows.test.ts
 
@@ -56,6 +60,14 @@ jobs:
       - name: Test browser gateway
         working-directory: providers/gemini-web2api-go/browser
         run: go test ./...
+
+      - name: Provide ripgrep for Windows search tests
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $tools = Join-Path $env:RUNNER_TEMP 'search-tools'
+          cargo install --locked --debug --root $tools ripgrep
+          Join-Path $tools 'bin' | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
       - name: Build rotation sidecar
         run: cargo build --locked --release --manifest-path crates/rotation-core/Cargo.toml --bin rotation-core

@@ -242,14 +242,12 @@ describe("service keepAwake & --no-load", () => {
   });
 
   test("CLI service install --no-load forwards config.keepAwake in isolated HOME without loading", () => {
-    if (process.platform !== "darwin") return;
-
     const fakeHome = makeTempDir("gemination-cli-home-");
     const cfgDir = join(fakeHome, ".config", "gemination");
     const workspaceRoot = makeTempDir("gemination-cli-root-");
     const cliEntry = resolve(import.meta.dir, "..", "src", "cli.ts");
 
-    // 1. config.keepAwake = true -> plist omits --no-caffeinate
+    const env = { ...process.env, HOME: fakeHome, USERPROFILE: fakeHome, APPDATA: fakeHome, XDG_CONFIG_HOME: fakeHome };
     const cfgPath = join(cfgDir, "config.json");
     mkdirSync(cfgDir, { recursive: true });
     writeFileSync(
@@ -266,7 +264,7 @@ describe("service keepAwake & --no-load", () => {
     const runTrue = Bun.spawnSync(
       [process.execPath, "run", cliEntry, "service", "install", "--no-load", "--config-dir", cfgDir, "--tunnel", "none"],
       {
-        env: { ...process.env, HOME: fakeHome },
+        env,
         stdout: "pipe",
         stderr: "pipe",
       },
@@ -275,16 +273,18 @@ describe("service keepAwake & --no-load", () => {
     const stdoutTrue = Buffer.from(runTrue.stdout).toString("utf8");
     expect(stdoutTrue).toContain("Active:     false");
 
-    const plistPath = join(fakeHome, "Library", "LaunchAgents", "com.gemination.agent.plist");
-    expect(existsSync(plistPath)).toBe(true);
-    const plistTrueXml = readFileSync(plistPath, "utf8");
-    expect(plistTrueXml).not.toContain("--no-caffeinate");
+    const servicePath = process.platform === "win32"
+      ? join(fakeHome, "Microsoft", "Windows", "Start Menu", "Programs", "Startup", "Gemination.vbs")
+      : process.platform === "linux" ? join(fakeHome, "systemd", "user", "gemination.service")
+      : join(fakeHome, "Library", "LaunchAgents", "com.gemination.agent.plist");
+    const encoding = process.platform === "win32" ? "utf16le" : "utf8";
+    expect(existsSync(servicePath)).toBe(true);
+    expect(readFileSync(servicePath, encoding)).not.toContain("--no-caffeinate");
+    if (process.platform === "darwin") {
+      const lint = Bun.spawnSync(["plutil", "-lint", servicePath], { stdout: "pipe", stderr: "pipe" });
+      expect(lint.exitCode).toBe(0);
+    }
 
-    // Validate XML with plutil on macOS
-    const lint = Bun.spawnSync(["plutil", "-lint", plistPath], { stdout: "pipe", stderr: "pipe" });
-    expect(lint.exitCode).toBe(0);
-
-    // 2. config.keepAwake = false -> plist includes --no-caffeinate
     writeFileSync(
       cfgPath,
       JSON.stringify({
@@ -299,13 +299,13 @@ describe("service keepAwake & --no-load", () => {
     const runFalse = Bun.spawnSync(
       [process.execPath, "run", cliEntry, "service", "install", "--no-load", "--config-dir", cfgDir, "--tunnel", "none"],
       {
-        env: { ...process.env, HOME: fakeHome },
+        env,
         stdout: "pipe",
         stderr: "pipe",
       },
     );
     expect(runFalse.exitCode).toBe(0);
-    const plistFalseXml = readFileSync(plistPath, "utf8");
-    expect(plistFalseXml).toContain("<string>--no-caffeinate</string>");
+    const rendered = readFileSync(servicePath, encoding);
+    expect(rendered).toContain(process.platform === "darwin" ? "<string>--no-caffeinate</string>" : "--no-caffeinate");
   });
 });
