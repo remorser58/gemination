@@ -1,12 +1,4 @@
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, readFileSync, rmSync, symlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { ensureDirSecure, resolveConfigDir } from "./config.ts";
@@ -292,7 +284,7 @@ function writeOpenCodeProvider(
   let backupPath: string | undefined;
   if (rawExisting !== null) {
     backupPath = `${configPath}.gemination.bak`;
-    writeFileSync(backupPath, rawExisting, { encoding: "utf8", mode: 0o600 });
+    writeTextAtomic(backupPath, rawExisting);
   }
   const modelMap: Record<string, { name: string }> = {};
   for (const id of models) {
@@ -442,7 +434,7 @@ export async function runProviderConnect(options: ProviderConnectOptions): Promi
           codexPath,
         );
         if (existing.trim().length > 0) {
-          writeFileSync(`${codexPath}.gemination.bak`, existing, { encoding: "utf8", mode: 0o600 });
+          writeTextAtomic(`${codexPath}.gemination.bak`, existing);
         }
         writeTextAtomic(codexPath, next);
         lines.push(`codex: connected (${codexPath}, env_key=GEMINATION_PROVIDER_API_KEY)`);
@@ -521,19 +513,14 @@ export async function runProviderConnect(options: ProviderConnectOptions): Promi
 
 function prepareIsolatedClaudeDir(configDir: string, home: string): string {
   const harnessDir = join(resolve(configDir), "harnesses", "claude");
-  mkdirSync(harnessDir, { recursive: true, mode: 0o700 });
-  try {
-    chmodSync(harnessDir, 0o700);
-  } catch {
-    // Platform does not enforce POSIX mode bits.
-  }
+  ensureDirSecure(harnessDir);
   const sourceClaudeDir = join(home, ".claude");
   for (const safeDir of ["skills", "commands", "agents"] as const) {
     const src = join(sourceClaudeDir, safeDir);
     const dst = join(harnessDir, safeDir);
     if (existsSync(src) && !existsSync(dst)) {
       try {
-        symlinkSync(src, dst, "dir");
+        symlinkSync(src, dst, process.platform === "win32" ? "junction" : "dir");
       } catch {
         // Ignore symlink failure if another harness already created it or FS restricts symlinks.
       }

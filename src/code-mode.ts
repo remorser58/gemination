@@ -6,6 +6,7 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import * as z from "zod/v4";
 import type { FileReceipt } from "./file-receipts.ts";
 import { killProcessGracefully } from "./platform.ts";
+import { spawnOwned } from "./windows-job.ts";
 import { buildSanitizedChildEnv } from "./security.ts";
 import type { ToolContext } from "./types.ts";
 
@@ -548,7 +549,7 @@ async function runChild(
   started: number,
 ): Promise<ExecuteCodeOutcome> {
   const processGroup = process.platform !== "win32";
-  const proc = Bun.spawn(spawnCmd, {
+  const proc = spawnOwned(spawnCmd, {
     cwd: directory,
     env: buildSanitizedChildEnv(),
     stdin: "pipe",

@@ -160,6 +160,8 @@ If Tailscale is already installed and signed in, you can get a free fixed HTTPS 
   - **Sleep prevention (native per OS)**: macOS (`caffeinate`) · Windows (`SetThreadExecutionState`) · Linux (`systemd-inhibit`) (disable with `--no-caffeinate`)
   - **Duplicate-run lock & automatic port switching**: blocks a second instance of the same profile, and moves to a free port when the default is taken
   - **Multi-profile & start at login**: `--profile <name>`, `bun run config`, `bun run service:install` (macOS LaunchAgent / Linux `systemd --user` / Windows Startup `.vbs`)
+  - On Windows, `bun run service:install` starts the service immediately and uses a Startup `.vbs` at each sign-in. It restarts the server after a crash. Add `--no-load` to register it without starting or restarting it. `bun run service:uninstall` stops the running service and removes the launcher. Windows Script Host and VBScript must be enabled.
+  - Use a dedicated NTFS folder for configuration and gateway state on Windows. Gemination applies private access lists and rejects state paths that cross junctions or other reparse points.
 
 ---
 
@@ -245,6 +247,8 @@ bun run core:bench                                # account selection/cooldown/c
 ### 2cli direct invocation (`gemi` / `gemination ask|repl|status`)
 
 Call the local provider gateway (`http://127.0.0.1:8083/v1`) or the Gemini Agent track (`http://127.0.0.1:8084/v1`) directly from scripts or a terminal ([skill guide](skills/gemination-cli/SKILL.md)).
+
+Windows installs `gemi.cmd` and `gemination.cmd`. Add the installation folder to `PATH` to use `gemi` and `gemination` from Command Prompt or PowerShell.
 
 ```sh
 bun run install-cli --json                        # Install ~/.local/bin/gemi and gemination shims
@@ -347,7 +351,7 @@ For a default install the executable is found automatically. If you installed it
 
 ### Use a Gemini Web account signed in through Aside
 
-Sign in to Gemini Web in Aside, then find the profile ID to use in `aside host profiles --host local`. Go 1.23 or later is required. If Aside or Go is not on `PATH`, set the absolute path of the executable in `GEMINATION_ASIDE_BIN` or `GEMINATION_GO_BINARY`.
+Sign in to Gemini Web in Aside, then find the profile ID to use in `aside host profiles --host local`. Go 1.23 or later is required. You can set `GEMINATION_ASIDE_BIN` and `GEMINATION_GO_BINARY` to absolute executable paths. Without an Aside override, Windows checks `PATH`, then looks for `aside.exe` in `ASIDE_CLI_INSTALL_DIR` or the default `%LOCALAPPDATA%\Aside\CLI`.
 
 ```sh
 export GEMINATION_ASIDE_PROFILE='<your-aside-profile-id>'

@@ -12,6 +12,7 @@ import { dirname, join, resolve } from "node:path";
 import { version as PKG_VERSION } from "../package.json";
 import { resolveConfigDir } from "./config.ts";
 import { getClientConfigPath, writeJsonAtomic, writeTextAtomic } from "./mcp-clients.ts";
+import { windowsBunScript } from "./platform.ts";
 import { defaultPort } from "./provider-clients.ts";
 import { ProviderError } from "./provider-release.ts";
 
@@ -165,7 +166,7 @@ function renderAgyHooksJson(): string {
         PreInvocation: [
           {
             type: "command",
-            command: "./hooks/pre-invocation.sh",
+            command: process.platform === "win32" ? ".\\hooks\\pre-invocation.cmd" : "./hooks/pre-invocation.sh",
             timeout: 10,
           },
         ],
@@ -327,12 +328,16 @@ export function writeAgyRelayPluginBundle(
     "utf8",
   );
   writeFileSync(join(dir, "hooks.json"), `${renderAgyHooksJson()}\n`, "utf8");
-  const shPath = join(dir, "hooks", "pre-invocation.sh");
-  writeFileSync(shPath, renderAgyPreInvocationSh(), "utf8");
-  try {
-    chmodSync(shPath, 0o755);
-  } catch {
-    // Non-POSIX FS.
+  if (process.platform === "win32") {
+    writeFileSync(join(dir, "hooks", "pre-invocation.cmd"), windowsBunScript(options.bunPath, "pre-invocation.mjs"), "utf8");
+  } else {
+    const shPath = join(dir, "hooks", "pre-invocation.sh");
+    writeFileSync(shPath, renderAgyPreInvocationSh(), "utf8");
+    try {
+      chmodSync(shPath, 0o755);
+    } catch {
+      // Non-POSIX FS.
+    }
   }
   writeFileSync(join(dir, "hooks", "pre-invocation.mjs"), renderAgyPreInvocationMjs(), "utf8");
   writeFileSync(join(dir, "agents", "gemini-web-relay.md"), renderAgyRelayAgentMd(), "utf8");

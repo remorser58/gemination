@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { canonicalizePath } from "./canonical-path.ts";
 import type { GeminationConfig, TailscaleFunnelPort, TunnelMode } from "./types.ts";
+import { protectWindowsPath } from "./windows-private.ts";
 
 export const DEFAULT_PORT = 3847;
 export const DEFAULT_COMMAND_TIMEOUT_MS = 30_000;
@@ -50,6 +51,7 @@ export function expandTilde(input: string): string {
 }
 
 export function ensureDirSecure(dirPath: string): void {
+  if (process.platform === "win32") return protectWindowsPath(dirPath, true);
   if (!existsSync(dirPath)) {
     mkdirSync(dirPath, { recursive: true, mode: 0o700 });
   }

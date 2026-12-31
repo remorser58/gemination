@@ -242,7 +242,7 @@ func memoryRejectSymlinks(path string) error {
 		if err != nil {
 			return err
 		}
-		if info.Mode()&os.ModeSymlink != 0 {
+		if stateLink(info) {
 			if runtime.GOOS != "darwin" {
 				return fmt.Errorf("%w: linked path", errMemoryUnavailable)
 			}
@@ -281,7 +281,7 @@ func memoryPrivateDir(path string, create bool) error {
 				break
 			}
 		}
-		if err := os.MkdirAll(path, 0o700); err != nil {
+		if err := createStateDir(path); err != nil {
 			return err
 		}
 		for _, current := range created {
@@ -294,7 +294,7 @@ func memoryPrivateDir(path string, create bool) error {
 	if err != nil {
 		return err
 	}
-	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0 {
+	if !info.IsDir() || !privateStatePath(path, info) {
 		return fmt.Errorf("%w: memory directory must be private and regular", errMemoryUnavailable)
 	}
 	return nil
@@ -315,7 +315,7 @@ func memoryOpenFile(path string, flags int, create bool) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !before.Mode().IsRegular() || runtime.GOOS != "windows" && before.Mode().Perm()&0o077 != 0 {
+	if !before.Mode().IsRegular() || !privateStatePath(path, before) {
 		return nil, fmt.Errorf("%w: memory file must be private and regular", errMemoryUnavailable)
 	}
 	file, err := os.OpenFile(path, flags, 0o600)
@@ -324,7 +324,7 @@ func memoryOpenFile(path string, flags int, create bool) (*os.File, error) {
 	}
 	after, err := file.Stat()
 	current, currentErr := os.Lstat(path)
-	if err != nil || currentErr != nil || current.Mode()&os.ModeSymlink != 0 ||
+	if err != nil || currentErr != nil || stateLink(current) ||
 		!after.Mode().IsRegular() || !os.SameFile(before, after) || !os.SameFile(after, current) {
 		file.Close()
 		return nil, fmt.Errorf("%w: memory file changed while opening", errMemoryUnavailable)
@@ -368,7 +368,7 @@ func memoryPublishFile(path string, data []byte, durable bool) error {
 		return err
 	}
 	if info, err := os.Lstat(path); err == nil {
-		if !info.Mode().IsRegular() || runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0 {
+		if !info.Mode().IsRegular() || !privateStatePath(path, info) {
 			return errMemoryUnavailable
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {

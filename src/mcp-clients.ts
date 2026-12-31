@@ -1,7 +1,8 @@
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { protectWindowsPath } from "./windows-private.ts";
 
 export type LocalMcpClientId =
   | "gemini-cli"
@@ -308,8 +309,19 @@ export function writeTextAtomic(targetPath: string, content: string): void {
   const dir = dirname(targetPath);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const tmpPath = join(dir, `.gemination-tmp-${process.pid}-${randomBytes(6).toString("hex")}.tmp`);
-  writeFileSync(tmpPath, content, { encoding: "utf8", mode: 0o600 });
-  renameSync(tmpPath, targetPath);
+  const fd = openSync(tmpPath, "wx", 0o600);
+  try {
+    try {
+      if (process.platform === "win32") protectWindowsPath(tmpPath);
+      writeFileSync(fd, content, "utf8");
+    } finally {
+      closeSync(fd);
+    }
+    renameSync(tmpPath, targetPath);
+  } catch (error) {
+    rmSync(tmpPath, { force: true });
+    throw error;
+  }
 }
 
 export function writeJsonAtomic(targetPath: string, payload: unknown): void {
@@ -422,7 +434,7 @@ export function registerLocalClient(
     let backupPath: string | undefined;
     if (rawExisting.trim().length > 0) {
       backupPath = `${configPath}.gemination.bak`;
-      writeFileSync(backupPath, rawExisting, { encoding: "utf8", mode: 0o600 });
+      writeTextAtomic(backupPath, rawExisting);
     }
     writeTextAtomic(configPath, next);
     return { configPath, ...(backupPath ? { backupPath } : {}), entry };
@@ -461,7 +473,7 @@ export function registerLocalClient(
   let backupPath: string | undefined;
   if (rawExisting !== null) {
     backupPath = `${configPath}.gemination.bak`;
-    writeFileSync(backupPath, rawExisting, { encoding: "utf8", mode: 0o600 });
+    writeTextAtomic(backupPath, rawExisting);
   }
 
   rootObj[containerKey] = {

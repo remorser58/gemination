@@ -1,6 +1,7 @@
 import { statSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
+import { spawnOwned } from "./windows-job.ts";
 
 const WRITER_ENV = "OMATION_MEMORY_WRITER";
 const CWD_ENV = "OMATION_MEMORY_CWD";
@@ -40,7 +41,7 @@ function isExecutableFile(path: string): boolean {
 
 export function resolveMemoryWriter(
   env: CaptureEnv = process.env,
-  home: string = env.HOME?.trim() || homedir(),
+  home: string = (process.platform === "win32" && env.USERPROFILE?.trim()) || env.HOME?.trim() || homedir(),
 ): MemoryWriterResolution {
   const supplied = env[WRITER_ENV];
   if (supplied === "off") return {};
@@ -108,7 +109,7 @@ export async function recordGeminiTurn(
     const data = new TextEncoder().encode(JSON.stringify(payload) + "\n");
     const proc = (() => {
       try {
-        return Bun.spawn([writer.path], {
+        return spawnOwned([writer.path], {
           stdin: data,
           stdout: "ignore",
           stderr: "ignore",

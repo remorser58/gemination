@@ -49,7 +49,7 @@ import {
 } from "./mcp-clients.ts";
 import { installOmpIntegration, uninstallOmpIntegration } from "./omp-integration.ts";
 import { OAuthServer } from "./oauth.ts";
-import { createKeepAwakeController } from "./power.ts";
+import { createKeepAwakeController, startKeepAwake } from "./power.ts";
 import { ProcessManager } from "./process-manager.ts";
 import { runProviderCommand } from "./provider.ts";
 import { is2CliCommand, run2CliCommand } from "./cli-2cli.ts";
@@ -1428,16 +1428,13 @@ async function runDoctor(parsed: ParsedArgs): Promise<void> {
       detail: inhibit ?? "not found (optional — sleep inhibition disabled when absent)",
     });
   } else if (process.platform === "win32") {
-    const ps =
-      Bun.which("powershell.exe")
-      || Bun.which("pwsh.exe")
-      || (existsSync("C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe")
-        ? "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"
-        : null);
+    const probe = startKeepAwake(true);
+    const disabled = process.env.GEMINATION_NO_CAFFEINATE === "1" || process.env.GEMINATION_NO_KEEP_AWAKE === "1";
+    probe.stop();
     checks.push({
       name: "keep-awake (SetThreadExecutionState)",
-      ok: Boolean(ps),
-      detail: ps ?? "PowerShell not found on PATH",
+      ok: probe.active || disabled,
+      detail: disabled ? "disabled" : probe.active ? "available" : "request failed",
     });
   }
   const rg = Bun.which("rg");

@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -148,9 +147,6 @@ func TestAbkitPoolSharesOneDataDirAndRequiresDistinctProfiles(t *testing.T) {
 // An ABKit update links ~/.o2/lib/abkit to a new version folder; continuations
 // and model lists stay with the pool.
 func TestAbkitUpdateKeepsPoolState(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("creating a symlink needs a privilege on Windows")
-	}
 	wire, bun := abkitBootstrap(t)
 	dir := filepath.Dir(bun)
 	link := filepath.Join(dir, "abkit")
@@ -169,9 +165,7 @@ func TestAbkitUpdateKeepsPoolState(t *testing.T) {
 	scopes := []string{}
 	for _, version := range []string{"0.2.9", "0.2.10"} {
 		os.Remove(link)
-		if err := os.Symlink(filepath.Join(dir, "versions", version), link); err != nil {
-			t.Fatal(err)
-		}
+		linkFixtureDirectory(t, filepath.Join(dir, "versions", version), link)
 		config, err := readFixtureBootstrap(wire, bun)
 		if err != nil {
 			t.Fatal(err)

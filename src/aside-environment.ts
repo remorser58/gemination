@@ -1,4 +1,4 @@
-import { isAbsolute } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { z } from "zod";
 
 export const asideBinding = z.object({
@@ -7,6 +7,18 @@ export const asideBinding = z.object({
   GEMINATION_GOOGLE_ACCOUNT: z.email().transform((email) => email.toLowerCase()),
   GEMINATION_ASIDE_MODE_ID: z.string().regex(/^[a-f0-9]{16}$/).optional(),
 });
+
+export function resolveAsideExecutable(
+  override: string | undefined,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): string | null {
+  const options = { PATH: env.PATH ?? env.Path };
+  if (override !== undefined) return Bun.which(override, options);
+  const found = Bun.which("aside", options);
+  if (found || process.platform !== "win32") return found;
+  const dir = env.ASIDE_CLI_INSTALL_DIR?.trim() || (env.LOCALAPPDATA && join(env.LOCALAPPDATA, "Aside", "CLI"));
+  return dir && isAbsolute(dir) ? Bun.which(join(dir, "aside.exe")) : null;
+}
 
 const browserOsEnv = [
   "PATH", "HOME", "TMPDIR", "TMP", "TEMP", "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS",

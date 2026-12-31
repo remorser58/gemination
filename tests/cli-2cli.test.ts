@@ -338,7 +338,8 @@ describe("gemination 2cli frontend", () => {
     };
     expect(installed.ok).toBe(true);
     expect(installed.action).toBe("install");
-    expect(installed.files).toEqual([join(binDir, "gemi"), join(binDir, "gemination")]);
+    const suffix = process.platform === "win32" ? ".cmd" : "";
+    expect(installed.files).toEqual([join(binDir, "gemi" + suffix), join(binDir, "gemination" + suffix)]);
 
     for (const filePath of installed.files) {
       expect(existsSync(filePath)).toBe(true);
@@ -356,8 +357,7 @@ describe("gemination 2cli frontend", () => {
       capUninstall.io,
     );
     expect(uninstallCode).toBe(EXIT_CODE.OK);
-    expect(existsSync(join(binDir, "gemi"))).toBe(false);
-    expect(existsSync(join(binDir, "gemination"))).toBe(false);
+    for (const path of installed.files) expect(existsSync(path)).toBe(false);
   });
 
   test("maps missing auth, bad usage, 429 quota, timeout, and 5xx errors to semantic exit codes", async () => {

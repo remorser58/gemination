@@ -377,11 +377,11 @@ describe("canonicalizePath", () => {
   });
 
   test("throws SecurityError on symlink cycles even when allowMissing is true", () => {
-    if (process.platform === "win32") return;
+    const type = process.platform === "win32" ? "junction" : "dir";
     const loopA = join(workspaceDir, "loop-a");
     const loopB = join(workspaceDir, "loop-b");
-    symlinkSync(loopB, loopA);
-    symlinkSync(loopA, loopB);
+    symlinkSync(loopB, loopA, type);
+    symlinkSync(loopA, loopB, type);
     expect(() => canonicalizePath(loopA)).toThrow(SecurityError);
     expect(() => canonicalizePath(join(loopA, "missing"), { allowMissing: true })).toThrow(SecurityError);
   });

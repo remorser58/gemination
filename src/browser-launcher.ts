@@ -7,6 +7,7 @@ import { browserSelected, chromiumOptions, dedicatedDirectory, findChromium, typ
 import { ProviderError } from "./provider-release.ts";
 import { z } from "zod";
 import { CdpPipe, type ChromiumLaunch } from "./cdp-pipe.ts";
+import { windowsProgramDirs } from "./platform.ts";
 
 export const GEMINI_WEB_URL = "https://gemini.google.com/app";
 
@@ -261,11 +262,10 @@ export function openTailscaleApp(
     }
 
     if (platform === "win32") {
-      const pf = env.ProgramFiles?.trim() || env.PROGRAMFILES?.trim() || "C:\\Program Files";
       const candidates = [
         Bun.which("tailscale-ipn.exe"),
         Bun.which("tailscale-ipn"),
-        join(pf, "Tailscale", "tailscale-ipn.exe"),
+        ...windowsProgramDirs(env).map(dir => join(dir, "Tailscale", "tailscale-ipn.exe")),
       ];
       for (const candidate of candidates) {
         if (candidate && existsSync(candidate)) {

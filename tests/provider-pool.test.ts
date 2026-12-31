@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { MAX_POOL_CONFIG_BYTES, parseProviderPool, parseProviderPoolStatus, prepareProviderPool, readProviderPool } from "../src/provider-pool.ts";
 import { makeMockCli, prepareMockCli, removeMockCliDir } from "./helpers/mock-cli.ts";
+import { expectExclusiveListener } from "./helpers/windows-socket.ts";
 
 beforeAll(prepareMockCli, 120_000);
 let root: string;
@@ -439,6 +440,7 @@ test.skipIf(!goToolchain && process.env.CI !== "true")("real CLI bootstrap start
       await stop();
       throw new Error("Pool did not start: " + await stderr);
     }
+    if (process.platform === "win32") expectExclusiveListener(port);
     const capabilities = await (await fetch(base + "/capabilities", { headers })).json() as Record<string, unknown>;
     expect(capabilities).toMatchObject({ backend: "browser", pooling: { enabled: true, account_header: "X-Gemination-Account" } });
     const denied = await fetch(base + "/pool");

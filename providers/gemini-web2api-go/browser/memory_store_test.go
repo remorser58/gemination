@@ -297,7 +297,7 @@ func TestMemoryInputAndFilesystemBoundaries(t *testing.T) {
 	if _, err := store.append(context.Background(), "s", make([]memoryEvent, maxMemoryBatchEvents+1)); !errors.Is(err, errMemoryInvalid) {
 		t.Fatalf("batch cap = %v", err)
 	}
-	if runtime.GOOS != "windows" {
+	t.Run("linked archive", func(t *testing.T) {
 		mustMemoryAppend(t, store, "s", memoryFixtureEvent(t, "one", "user", "evidence"))
 		outside := filepath.Join(root, "outside")
 		if err := os.WriteFile(outside, []byte("must not touch"), 0o600); err != nil {
@@ -308,7 +308,10 @@ func TestMemoryInputAndFilesystemBoundaries(t *testing.T) {
 			t.Fatal(err)
 		}
 		if err := os.Symlink(outside, logPath); err != nil {
-			t.Fatal(err)
+			if runtime.GOOS != "windows" || !errors.Is(err, os.ErrPermission) {
+				t.Fatal(err)
+			}
+			linkFixtureDirectory(t, root, logPath)
 		}
 		if _, err := store.status(context.Background(), "s"); !errors.Is(err, errMemoryUnavailable) {
 			t.Fatalf("symlink accepted: %v", err)
@@ -317,7 +320,7 @@ func TestMemoryInputAndFilesystemBoundaries(t *testing.T) {
 		if string(data) != "must not touch" {
 			t.Fatal("external link target modified")
 		}
-	}
+	})
 }
 
 func TestMemoryCacheRemainsBounded(t *testing.T) {

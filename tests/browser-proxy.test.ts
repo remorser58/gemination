@@ -8,7 +8,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { dedicatedDirectory, profileMarker } from "../src/chromium-settings.ts";
-import { removeMockCliDir } from "./helpers/mock-cli.ts";
+import { makeMockCli, removeMockCliDir } from "./helpers/mock-cli.ts";
 import { CdpPipe, type ChromiumLaunch } from "../src/cdp-pipe.ts";
 import { openBoundBrowserLogin, openGeminiLoginWindow } from "../src/browser-launcher.ts";
 
@@ -207,7 +207,7 @@ test("profile preflight checks ownership without creating parents or claiming an
   } finally { await removeMockCliDir(dir); }
 }, 65_000);
 
-test.skipIf(process.platform === "win32")("the pipe verifies actual proxy argv and strips secrets from the browser environment", async () => {
+test("the pipe verifies actual proxy argv and strips secrets from the browser environment", async () => {
   const dir = mkdtempSync(join(tmpdir(), "gemination-proxy-commandline-"));
   const script = join(dir, "fixture.ts"), capture = join(dir, "capture.json");
   const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
@@ -234,8 +234,13 @@ test.skipIf(process.platform === "win32")("the pipe verifies actual proxy argv a
   process.env[secretName] = "fixture-private-environment";
   try {
     for (const mode of ["valid", "bypass", "direct", "profile", "duplicate"]) {
-      const executable = join(dir, "browser-" + mode);
-      writeFileSync(executable, "#!/bin/sh\nexec " + [process.execPath, "run", "--no-env-file", script, capture, mode].map(quote).join(" ") + ' "$@"\n', { mode: 0o700 });
+      const executable = process.platform === "win32"
+        ? makeMockCli(dir, "browser-" + mode, [
+            "process.argv.splice(2, 0, " + JSON.stringify(capture) + ", " + JSON.stringify(mode) + ");",
+            readFileSync(script, "utf8"),
+          ].join("\n"))
+        : join(dir, "browser-" + mode);
+      if (process.platform !== "win32") writeFileSync(executable, "#!/bin/sh\nexec " + [process.execPath, "run", "--no-env-file", script, capture, mode].map(quote).join(" ") + ' "$@"\n', { mode: 0o700 });
       const launch = CdpPipe.launch({ executable, profileDir: join(dir, "profile"), headless: true, proxy }, AbortSignal.timeout(10_000));
       if (mode === "valid") { const pipe = await launch; await pipe.close(); }
       else await expect(launch).rejects.toMatchObject({ message: "browser_launch_failed" });

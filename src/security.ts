@@ -145,10 +145,9 @@ export function getSensitiveDeniedPaths(
     );
   } else if (targetPlatform === "win32") {
     const appData = process.env.APPDATA?.trim() || join(home, "AppData", "Roaming");
-    candidates.push(
-      join(appData, "gemination"),
-      "C:\\Windows\\System32\\config",
-    );
+    const systemRoot = process.env.SystemRoot ?? process.env.WINDIR;
+    candidates.push(join(appData, "gemination"));
+    if (systemRoot) candidates.push(join(systemRoot, "System32", "config"));
   } else {
     candidates.push(
       join(home, ".local", "share", "keyrings"),

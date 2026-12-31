@@ -5,6 +5,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { resolveConfigDir } from "./config.ts";
+import { windowsBunScript } from "./platform.ts";
 import { apiRoot } from "./provider-clients.ts";
 import { ProviderError } from "./provider-release.ts";
 
@@ -1157,7 +1158,9 @@ function runInstallCli(subArgs: readonly string[], io: TwoCliIo): TwoCliExitCode
   const binDirArg = typeof parsed.values["bin-dir"] === "string" ? parsed.values["bin-dir"].trim() : "";
   const expandedBinDir = binDirArg ? expandUserPath(binDirArg, home) : "";
   const binDir = expandedBinDir ? resolve(io.cwd ?? process.cwd(), expandedBinDir) : join(home, ".local", "bin");
-  const shimNames = ["gemi", "gemination"] as const;
+  const names = ["gemi", "gemination"];
+  const windows = process.platform === "win32";
+  const shimNames = windows ? names.map(name => name + ".cmd") : names;
   const jsonMode = parsed.values.json === true;
 
   const assertOwnedOrAbsent = (target: string): boolean => {
@@ -1178,8 +1181,10 @@ function runInstallCli(subArgs: readonly string[], io: TwoCliIo): TwoCliExitCode
     return true;
   };
 
+  // Earlier Windows installs wrote extensionless shell scripts. Only remove our own.
+  const targets = windows ? [...shimNames, ...names] : shimNames;
   if (parsed.values.uninstall) {
-    const owned = shimNames.map((name) => {
+    const owned = targets.map((name) => {
       const target = join(binDir, name);
       return { target, exists: assertOwnedOrAbsent(target) };
     });
@@ -1200,13 +1205,14 @@ function runInstallCli(subArgs: readonly string[], io: TwoCliIo): TwoCliExitCode
     return EXIT_CODE.OK;
   }
 
-  mkdirSync(binDir, { recursive: true });
-  for (const name of shimNames) {
-    assertOwnedOrAbsent(join(binDir, name));
+  if (windows && /%[^%]+%/.test(binDir)) {
+    throw new Cli2UsageError("PowerShell expands %NAME% in the launcher path before running it. Choose another directory with --bin-dir.");
   }
+  mkdirSync(binDir, { recursive: true });
+  const legacy = targets.filter(name => assertOwnedOrAbsent(join(binDir, name)) && !shimNames.includes(name));
   const cliEntry = resolve(dirname(fileURLToPath(import.meta.url)), "cli.ts");
   const bunBin = process.execPath;
-  const script = `#!/bin/sh\n${SHIM_MARKER}\nexec '${shellSingleQuote(bunBin)}' run '${shellSingleQuote(cliEntry)}' "$@"\n`;
+  const script = windows ? windowsBunScript(bunBin, cliEntry, SHIM_MARKER) : `#!/bin/sh\n${SHIM_MARKER}\nexec '${shellSingleQuote(bunBin)}' run '${shellSingleQuote(cliEntry)}' "$@"\n`;
 
   const written: string[] = [];
   for (const name of shimNames) {
@@ -1222,6 +1228,7 @@ function runInstallCli(subArgs: readonly string[], io: TwoCliIo): TwoCliExitCode
     written.push(target);
   }
 
+  for (const name of legacy) unlinkSync(join(binDir, name));
   const payload = { ok: true, action: "install", binDir, files: written };
   emitOutput(io, payload, jsonMode, `Installed CLI shims: ${written.join(", ")}`);
   return EXIT_CODE.OK;

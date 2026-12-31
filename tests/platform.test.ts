@@ -13,7 +13,10 @@ describe("platform abstraction", () => {
   test("resolveShellCommand builds OS-appropriate shell invocations", () => {
     const winCmd = resolveShellCommand("echo ok", "win32");
     expect(winCmd.length).toBeGreaterThanOrEqual(4);
-    expect(winCmd[winCmd.length - 1]).toBe("echo ok");
+    const argument = winCmd.at(-1)!;
+    if (winCmd.includes("-EncodedCommand")) {
+      expect(Buffer.from(argument, "base64").toString("utf16le").split("\n").at(-1)).toBe("echo ok");
+    } else expect(argument).toBe("echo ok");
     expect(winCmd[0]!.toLowerCase()).toMatch(/(pwsh|powershell|cmd)/);
 
     const macCmd = resolveShellCommand("echo ok", "darwin");

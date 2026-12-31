@@ -1,7 +1,7 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { getClientConfigPath } from "./mcp-clients.ts";
+import { getClientConfigPath, writeTextAtomic } from "./mcp-clients.ts";
 
 export interface OmpPathOptions {
   env?: Record<string, string | undefined>;
@@ -155,9 +155,9 @@ function writeManagedFile(
     const existing = readFileSync(targetPath, "utf8");
     if (existing === content) return {};
     backupPath = `${targetPath}.gemination.bak`;
-    writeFileSync(backupPath, existing, { encoding: "utf8", mode: 0o600 });
+    writeTextAtomic(backupPath, existing);
   }
-  writeFileSync(targetPath, content, { encoding: "utf8", mode: 0o600 });
+  writeTextAtomic(targetPath, content);
   return backupPath ? { backupPath } : {};
 }
 

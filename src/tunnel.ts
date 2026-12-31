@@ -4,8 +4,9 @@ import { isIP } from "node:net";
 import { tmpdir } from "node:os";
 import { setTimeout as delay } from "node:timers/promises";
 import { join } from "node:path";
-import { getTunnelInstallHint, killProcessGracefully } from "./platform.ts";
+import { getTunnelInstallHint, killProcessGracefully, windowsProgramDirs } from "./platform.ts";
 import { buildSanitizedChildEnv } from "./security.ts";
+import { spawnOwned } from "./windows-job.ts";
 import type { TailscaleFunnelPort } from "./types.ts";
 
 export interface TunnelHandle {
@@ -115,7 +116,7 @@ export async function startCloudflaredQuickTunnel(
   let proc: ReturnType<typeof Bun.spawn>;
   try {
     writeFileSync(emptyConfigPath, "{}\n", { encoding: "utf8", mode: 0o600 });
-    proc = Bun.spawn([binary, "tunnel", "--config", emptyConfigPath, "--url", localUrl, "--no-autoupdate"], {
+    proc = spawnOwned([binary, "tunnel", "--config", emptyConfigPath, "--url", localUrl, "--no-autoupdate"], {
       stdout: "pipe",
       stderr: "pipe",
       env: buildSanitizedChildEnv(),
@@ -216,12 +217,9 @@ export function findCloudflaredBinary(
   if (fromPath) return fromPath;
 
   if (platform === "win32") {
-    const pf = env.ProgramFiles?.trim() || env.PROGRAMFILES?.trim() || "C:\\Program Files";
-    const pf86 = env["ProgramFiles(x86)"]?.trim() || env["PROGRAMFILES(X86)"]?.trim() || "C:\\Program Files (x86)";
     const localAppData = env.LOCALAPPDATA?.trim() || "";
     for (const candidate of [
-      join(pf, "cloudflared", "cloudflared.exe"),
-      join(pf86, "cloudflared", "cloudflared.exe"),
+      ...windowsProgramDirs(env).map(dir => join(dir, "cloudflared", "cloudflared.exe")),
       ...(localAppData ? [join(localAppData, "Microsoft", "WinGet", "Links", "cloudflared.exe")] : []),
     ]) {
       if (existsSync(candidate)) return candidate;
@@ -266,12 +264,8 @@ export function findTailscaleBinary(
   }
 
   if (platform === "win32") {
-    const pf = env.ProgramFiles?.trim() || env.PROGRAMFILES?.trim() || "C:\\Program Files";
-    const pf86 = env["ProgramFiles(x86)"]?.trim() || env["PROGRAMFILES(X86)"]?.trim() || "C:\\Program Files (x86)";
-    for (const candidate of [
-      join(pf, "Tailscale", "tailscale.exe"),
-      join(pf86, "Tailscale", "tailscale.exe"),
-    ]) {
+    for (const dir of windowsProgramDirs(env)) {
+      const candidate = join(dir, "Tailscale", "tailscale.exe");
       if (existsSync(candidate)) return candidate;
     }
   } else if (platform === "linux") {
@@ -453,7 +447,7 @@ export async function inspectTailscaleStatusAsync(
     };
   }
 
-  const proc = Bun.spawn(tailscaleArgs(binary, "status", "--json"), {
+  const proc = spawnOwned(tailscaleArgs(binary, "status", "--json"), {
     stdout: "pipe",
     stderr: "pipe",
     env: buildSanitizedChildEnv(),
@@ -611,7 +605,7 @@ async function openForegroundFunnel(
     throw new Error("Tailscale address changed. Waiting for the original network.");
   }
 
-  const proc = Bun.spawn(tailscaleArgs(binary, "funnel", `--https=${httpsPort}`, localUrl), {
+  const proc = spawnOwned(tailscaleArgs(binary, "funnel", `--https=${httpsPort}`, localUrl), {
     stdout: "pipe",
     stderr: "pipe",
     env: buildSanitizedChildEnv(),
@@ -796,7 +790,7 @@ export async function inspectTailscaleFunnelRouteAsync(
   if (!binary) {
     return { checked: false, active: false, detail: "Tailscale CLI 없음" };
   }
-  const proc = Bun.spawn(tailscaleArgs(binary, "serve", "status", "--json"), {
+  const proc = spawnOwned(tailscaleArgs(binary, "serve", "status", "--json"), {
     stdout: "pipe",
     stderr: "pipe",
     env: buildSanitizedChildEnv(),

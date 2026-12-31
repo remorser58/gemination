@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { addApprovedRoot, expandTilde, normalizeRoots } from "./config.ts";
-import { killProcessGracefully } from "./platform.ts";
+import { getWindowsPowerShellBinary, killProcessGracefully } from "./platform.ts";
 import type { GeminationConfig } from "./types.ts";
 
 export class LinePrompt {
@@ -90,15 +90,6 @@ function getWindowsFolderDialogScript(): string {
     "$d.ShowNewFolderButton = $true",
     "if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $d.SelectedPath }",
   ].join("; ");
-}
-
-function getWindowsPowerShellBinary(): string | null {
-  const pwsh = Bun.which("powershell")
-    ?? Bun.which("pwsh")
-    ?? (existsSync("C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe")
-      ? "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"
-      : null);
-  return pwsh;
 }
 
 function getFolderPickerInvocation(

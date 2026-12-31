@@ -28,6 +28,7 @@ import { registerUndoTool } from "./tools-undo.ts";
 import { registerLifecycleTools } from "./tools-lifecycle.ts";
 import { registerChatImagesTool } from "./tools-chat-images.ts";
 import { createCodeModeToolCollector, registerCodeModeTools } from "./code-mode.ts";
+import { spawnOwned } from "./windows-job.ts";
 import {
   allowDatalessMaterialization,
   killProcessGracefully,
@@ -362,7 +363,7 @@ async function runBoundedSubprocess(
 }> {
   const started = Date.now();
   const useProcessGroup = process.platform !== "win32";
-  const proc = Bun.spawn(argv, {
+  const proc = spawnOwned(argv, {
     cwd,
     stdout: "pipe",
     stderr: "pipe",
@@ -455,10 +456,11 @@ async function runSimpleShell(
   timedOut: boolean;
   durationMs: number;
 }> {
+  const env = buildSanitizedChildEnv();
   return runBoundedSubprocess(
-    resolveShellCommand(command),
+    resolveShellCommand(command, process.platform, env),
     cwd,
-    buildSanitizedChildEnv(),
+    env,
     timeoutMs,
     maxOutputBytes,
   );

@@ -54,11 +54,10 @@ function findCargo(): string | null {
   const fromPath = Bun.which("cargo");
   if (fromPath) return fromPath;
   const cargoName = process.platform === "win32" ? "cargo.exe" : "cargo";
-  const userHome = process.env.HOME?.trim() || process.env.USERPROFILE?.trim();
-  const cargoHomes = [
-    process.env.CARGO_HOME?.trim(),
-    userHome ? join(userHome, ".cargo") : undefined,
-  ];
+  const homes = process.platform === "win32"
+    ? [process.env.USERPROFILE, process.env.HOME]
+    : [process.env.HOME, process.env.USERPROFILE];
+  const cargoHomes = [process.env.CARGO_HOME?.trim(), ...homes.map(home => home?.trim() && join(home, ".cargo"))];
   for (const home of cargoHomes) {
     if (!home) continue;
     const candidate = join(home, "bin", cargoName);
@@ -130,12 +129,15 @@ export function buildRotationCore(): string {
   const built = targetDir
     ? join(targetDir, "release", builtName)
     : join(CORE_CRATE_DIR, "target", "release", builtName);
+  // Cargo runs in the crate, while callers and candidateCoreBinaries resolve paths from the caller's cwd.
+  const env = cargoEnv();
+  if (targetDir) env.CARGO_TARGET_DIR = resolve(targetDir);
 
   // Offline first (deterministic, no network); a cold crate cache needs one online fetch.
   const runBuild = (offline: boolean): { exitCode: number; stderr: string } => {
     const result = Bun.spawnSync(
       [cargo, "build", "--release", ...(offline ? ["--offline"] : []), "--bin", "rotation-core"],
-      { cwd: CORE_CRATE_DIR, env: cargoEnv(), stdout: "pipe", stderr: "pipe" },
+      { cwd: CORE_CRATE_DIR, env, stdout: "pipe", stderr: "pipe" },
     );
     return { exitCode: result.exitCode ?? 1, stderr: new TextDecoder().decode(result.stderr).trim() };
   };

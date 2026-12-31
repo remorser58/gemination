@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { z } from "zod";
 import { CdpPipe } from "../src/cdp-pipe.ts";
 import { ChromiumSession } from "../src/chromium-driver.ts";
@@ -10,7 +11,7 @@ import { ChromiumTab } from "../src/cdp-tab.ts";
 import { family, findChromium } from "../src/chromium-settings.ts";
 import { runDriver } from "../src/page-driver.ts";
 import { pipeShowing } from "./helpers/fake-cdp-pipe.ts";
-import { removeMockCliDir } from "./helpers/mock-cli.ts";
+import { makeMockCli, removeMockCliDir } from "./helpers/mock-cli.ts";
 
 const html = await Bun.file(join(import.meta.dir, "fixtures/chromium-chat.html")).text();
 const nativePage = (mode: string) => html.replace('<html lang="en">', '<html lang="en" data-fixture-mode="' + mode + '">');
@@ -148,13 +149,14 @@ test("a Chromium session reports Google's refusal that its page program confirme
 }, 30_000);
 
 // A cold first start has kept Chrome on CI runners from answering DevTools
-// within 15 s. The stand-in starts through /bin/sh. On Windows it would have to
-// be a compiled Bun program reading the pipe descriptors it inherits, which is
-// untried; the start limit is the same code on every OS.
-test.skipIf(process.platform === "win32")("a browser that first answers DevTools after 20 s still starts", async () => {
+// within 15 s.
+test("a browser that first answers DevTools after 20 s still starts", async () => {
   const dir = mkdtempSync(join(tmpdir(), "gemination-cdp-slow-"));
-  const executable = join(dir, "slow-browser");
-  writeFileSync(executable, `#!/bin/sh\nexec ${shellQuote(process.execPath)} run --no-env-file ${shellQuote(join(import.meta.dir, "fixtures/slow-cdp-browser.ts"))} 20000\n`, { mode: 0o700 });
+  const slow = join(import.meta.dir, "fixtures/slow-cdp-browser.ts");
+  const executable = process.platform === "win32"
+    ? makeMockCli(dir, "slow-browser", 'process.argv[2] = "20000"; await import(' + JSON.stringify(pathToFileURL(slow).href) + ');')
+    : join(dir, "slow-browser");
+  if (process.platform !== "win32") writeFileSync(executable, `#!/bin/sh\nexec ${shellQuote(process.execPath)} run --no-env-file ${shellQuote(slow)} 20000\n`, { mode: 0o700 });
   try {
     const pipe = await CdpPipe.launch({ executable, profileDir: join(dir, "profile"), headless: true }, AbortSignal.timeout(40_000));
     try { expect(await pipe.send("Browser.getVersion")).toEqual({}); }
